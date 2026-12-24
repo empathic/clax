@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptFromShell, forwardedKey, pageShortcut, shellOrigins } from "../src/channel";
+import { acceptFromShell, forwardedKey, pageShortcut, shellFramed, shellOrigins } from "../src/channel";
 import { dispatchTrusted, trusted } from "./trusted";
 
 describe("shellOrigins", () => {
@@ -15,6 +15,32 @@ describe("shellOrigins", () => {
   it("allows no one without an origin, or with one that does not parse", () => {
     expect(shellOrigins(undefined)).toEqual([]);
     expect(shellOrigins("not an origin")).toEqual([]);
+  });
+});
+
+describe("shellFramed", () => {
+  const origins = ["http://localhost:7480", "http://127.0.0.1:7480"];
+  const parent = {} as Window;
+  it("is false top-level, whatever the browser says of ancestors", () => {
+    expect(shellFramed(window, window, [], origins)).toBe(false);
+    expect(shellFramed(window, window, undefined, origins)).toBe(false);
+  });
+  it("is true in a frame of a page at one of the shell's origins", () => {
+    expect(shellFramed(window, parent, ["http://127.0.0.1:7480"], origins)).toBe(true);
+    expect(shellFramed(window, parent, ["http://localhost:7480", "https://top.example"], origins)).toBe(true);
+  });
+  it("is false in a frame of any other page: another site's, or the artifact's own", () => {
+    expect(shellFramed(window, parent, ["http://8r4m0nay3c5v.localhost:7480"], origins)).toBe(false);
+    expect(shellFramed(window, parent, ["http://7q3k9mzx2b4t.localhost:7480", "http://localhost:7480"], origins)).toBe(false);
+    expect(shellFramed(window, parent, ["https://clax.example"], [])).toBe(false);
+  });
+  it("takes a frame for the shell's where the browser does not say whose it is", () => {
+    expect(shellFramed(window, parent, undefined, origins)).toBe(true);
+    expect(shellFramed(window, parent, [], origins)).toBe(true);
+  });
+  it("is false in a frame of a parent whose origin is opaque: the shell's never is", () => {
+    expect(shellFramed(window, parent, ["null"], origins)).toBe(false);
+    expect(shellFramed(window, parent, ["null", "http://localhost:7480"], origins)).toBe(false);
   });
 });
 

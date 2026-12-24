@@ -55,10 +55,15 @@ export function needsTicking(threads: Thread[]): boolean {
  * reply as `<name> (agent, via <harness>)` when the agent's person is the
  * viewer (`person` null: the owner's agent, for the owner), else `<name> (<person>'s
  * agent, via <harness>)`; a reply from before agent names by its harness;
- * a person's comment by their name. Text, never markup. */
+ * an agent reply no session wrote (ClaxBot's, `via_harness` null) by the
+ * name it was posted with, "ClaxBot (for <person>)", so it is never taken
+ * for the owner's agent; a person's comment by their name. Text, never
+ * markup. */
 export function authorLabel(c: Comment, me?: Viewer | null): string {
   const a = c.agent, via = agentName(c.via_harness);
-  return c.author_kind !== "agent" ? c.author_name : a ? `${a.name} (${(a.person === null ? me?.owner : a.person === me?.public_id) ? "" : `${whose(a.person_name)} `}agent, via ${via})` : via;
+  if (c.author_kind !== "agent") return c.author_name;
+  if (!a && c.via_harness === null && c.author_name) return c.author_name;
+  return a ? `${a.name} (${(a.person === null ? me?.owner : a.person === me?.public_id) ? "" : `${whose(a.person_name)} `}agent, via ${via})` : via;
 }
 
 /** A page as people read it: percent-encoding decoded, or the page as

@@ -28,6 +28,17 @@
 //! spectator's socket never joins and nothing of theirs is relayed. A
 //! viewer with no name takes no seat, as on the stream.
 //!
+//! A live socket may be held by another host than the server that admits
+//! it (on the hosted Worker each clax's shell object holds its own, so a
+//! pointer's move never reaches the instance): that host hands the request
+//! to this server with [`LiveDecideOnly`], which admits it as ever and
+//! answers who the caller is ([`LiveDecided`]) instead of opening it, the
+//! person's seat taken here under the host's connection key
+//! ([`clax_realtime::live_layers::held_seat_conn`]); the host opens it on a
+//! hub of its own ([`LiveSocket::open_decided`]), asks again for a socket
+//! it lost what it carried of ([`decide_again`]), and says when one closed
+//! ([`left`]).
+//!
 //! Close codes: 4429 when no live seat is free (reason `no_live_seat`) or
 //! the seat was released for want of input (reason `seat_idle`), 1008
 //! after a sustained overrun, 4410 when the artifact is deleted, 1001 when
@@ -262,7 +273,9 @@ pub struct LiveSocket {
     key: u64,
     rx: tokio::sync::mpsc::Receiver<String>,
     bucket: TokenBucket,
-    events: tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
+    /// The server's events; none for a socket opened on a hub alone
+    /// ([`LiveSocket::open_decided`]), whose host is told of a deletion.
+    events: Option<tokio::sync::broadcast::Receiver<clax_core::events::Stamped>>,
     released: Option<tokio::sync::oneshot::Receiver<()>>,
     _seat: Option<Seat>,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
@@ -324,13 +337,43 @@ impl LiveSocket {
                 aid: aid.to_string(),
                 key: joined.key,
                 rx: joined.rx,
-                events: s.events.subscribe(),
+                events: Some(s.events.subscribe()),
                 released,
                 _seat: seat,
                 _slot: None,
             },
             welcome.to_string(),
         ))
+    }
+
+    /// A socket of `person` on `aid`'s live layers in `hub`, for a caller
+    /// another server decided ([`LiveDecided::Admitted`]) and whose seat
+    /// that server holds: it takes none here, hears no server's events and
+    /// is never closed for its seat or its artifact by [`LiveSocket::drain`]
+    /// (its host closes it when the deciding server says so). The socket
+    /// and its welcome frame.
+    pub fn open_decided(
+        hub: &std::sync::Arc<LiveLayers>,
+        aid: &str,
+        person: &str,
+        text: bool,
+    ) -> (LiveSocket, String) {
+        let joined = hub.join(aid, person, text);
+        let welcome = json!({"t": "welcome", "person_id": person, "color": joined.color});
+        (
+            LiveSocket {
+                bucket: TokenBucket::new(hub.now()),
+                hub: hub.clone(),
+                aid: aid.to_string(),
+                key: joined.key,
+                rx: joined.rx,
+                events: None,
+                released: None,
+                _seat: None,
+                _slot: None,
+            },
+            welcome.to_string(),
+        )
     }
 
     /// This socket, holding `slot` (its client's place under the cap) until
@@ -376,8 +419,8 @@ impl LiveSocket {
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
             }
         }
-        loop {
-            match self.events.try_recv() {
+        while let Some(events) = self.events.as_mut() {
+            match events.try_recv() {
                 Ok(stamped) => {
                     if matches!(&stamped.event, Event::ArtifactDeleted { artifact_id } if *artifact_id == self.aid)
                     {
@@ -414,6 +457,78 @@ fn admit(
         clax_http::seats::claim_for(st, caller, aid)?,
         clax_http::hosted::reads_comments(st, member, aid)?,
     ))
+}
+
+/// On a request for a live socket another host holds (see the module
+/// docs): the route admits it as ever, refusing it as ever, and answers
+/// `200` with its [`LiveDecided`] instead of opening a socket, the person's
+/// seat taken under `conn`. That host counts the socket against its
+/// client's cap; this server does not.
+#[derive(Clone, Debug)]
+pub struct LiveDecideOnly {
+    /// The host's seat connection key of the socket
+    /// ([`clax_realtime::live_layers::held_seat_conn`]).
+    pub conn: String,
+}
+
+/// Who a live socket's caller is, as the server that admitted it decided
+/// ([`LiveDecideOnly`], [`decide_again`]), for the host that holds the
+/// socket ([`LiveSocket::open_decided`]).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "decided", rename_all = "snake_case")]
+pub enum LiveDecided {
+    /// The socket opens for `person` (their public ID); `text`: whether
+    /// they may read comments on the artifact; `seated`: whether this
+    /// server holds their seat under the host's connection key, which the
+    /// host gives back when the socket closes ([`left`]); `creds`: what the
+    /// socket is decided again by.
+    Admitted {
+        person: String,
+        text: bool,
+        seated: bool,
+        creds: clax_http::identity::SocketCredentials,
+    },
+    /// No live seat is free for the caller: the host closes the socket
+    /// [`CLOSE_NO_SEAT`], reason [`clax_core::seats::NO_SEAT_CODE`].
+    NoSeat,
+}
+
+/// The decision for an admitted caller ([`admit`]) whose socket another
+/// host holds under seat connection `conn`: their seat taken here first,
+/// as [`LiveSocket::open`] takes it, so a spectator's socket never opens.
+pub fn decided(
+    s: &AppState,
+    aid: &str,
+    person: String,
+    claim: Option<clax_core::seats::Claim>,
+    text: bool,
+    conn: &str,
+    creds: clax_http::identity::SocketCredentials,
+) -> LiveDecided {
+    let seated = match claim {
+        Some(c) => {
+            if !s.seats.take(aid, &c, conn) {
+                return LiveDecided::NoSeat;
+            }
+            true
+        }
+        None => false,
+    };
+    LiveDecided::Admitted {
+        person,
+        text,
+        seated,
+        creds,
+    }
+}
+
+/// A live socket of `aid` another host held under seat connection `conn`
+/// closed: its person's seat is left, as a socket of this server's leaves
+/// it when it drops. A `conn` that is no such host's key
+/// ([`clax_realtime::live_layers::HELD_SEAT_CONN_PREFIX`]) is ignored.
+/// Answers whether the connection held a seat.
+pub fn left(s: &AppState, aid: &str, conn: &str) -> bool {
+    conn.starts_with(clax_realtime::live_layers::HELD_SEAT_CONN_PREFIX) && s.seats.leave(aid, conn)
 }
 
 /// What [`LiveOpened`] carries: the socket (or the close to send at once)
@@ -463,7 +578,12 @@ pub async fn live_socket(
     sees.check(&s.live_ids, id.as_str())?;
     let aid = id.as_str().to_string();
     let client = clax_http::socket_caps::SocketClient::of_request(&s, &headers, &extensions);
-    let slot = s.sockets.admit(&client)?;
+    // Decided for another host's socket: that host counts it.
+    let decide = extensions.get::<LiveDecideOnly>().cloned();
+    let slot = match decide {
+        Some(_) => None,
+        None => Some(s.sockets.admit(&client)?),
+    };
     let mut creds = clax_http::identity::SocketCredentials::of_request(&who, &s.token, &extensions);
     creds.address = client.address();
     let a = aid.clone();
@@ -471,8 +591,14 @@ pub async fn live_socket(
     let (person, claim, text) = s
         .store_call(move |st| admit(st, &who, &caller, member.as_ref(), &a))
         .await?;
-    let opened =
-        LiveSocket::open(&s, &aid, &person, claim, text).map(|(l, w)| (l.holding(slot), w));
+    if let Some(d) = decide {
+        let decision = decided(&s, &aid, person, claim, text, &d.conn, creds);
+        return Ok(axum::Json(decision).into_response());
+    }
+    let opened = LiveSocket::open(&s, &aid, &person, claim, text).map(|(l, w)| match slot {
+        Some(slot) => (l.holding(slot), w),
+        None => (l, w),
+    });
     let mut res = axum::http::StatusCode::OK.into_response();
     res.extensions_mut()
         .insert(LiveOpened(std::sync::Arc::new(std::sync::Mutex::new(
@@ -495,41 +621,66 @@ pub async fn reopen(
     creds: &clax_http::identity::SocketCredentials,
 ) -> Option<Result<(LiveSocket, String), LiveStep>> {
     let client = clax_http::socket_caps::SocketClient::of_credentials(creds);
-    let (creds, a, token) = (creds.clone(), aid.to_string(), s.token.clone());
-    let hosted = s.hosted.is_some();
-    let (person, claim, text) = s
-        .store_call(move |st| {
-            let (who, session) = creds.reopen(st, &token)?;
-            // On a hosted daemon only a session or the token opened it.
-            if hosted && session.is_none() && !who.token {
-                return Err(CoreError::NotFound);
-            }
-            if let Some(sv) = &session
-                && !clax_http::hosted::session_reads(st, sv, &a)?
-            {
-                return Err(CoreError::NotFound);
-            }
-            let caller = who.caller(st, None).map_err(|_| CoreError::NotFound)?;
-            if caller.is_agent() {
-                return Err(CoreError::NotFound);
-            }
-            // The token on a hosted daemon is the owner's, scoped as the
-            // owner's session is.
-            let member = match &session {
-                Some(sv) => clax_http::hosted::MemberRights::of_session(st, sv)?,
-                None if hosted => Some(clax_http::hosted::MemberRights::owner(st)?),
-                None => None,
-            };
-            if session.is_none()
-                && let Some(m) = &member
-                && !m.allows_at(st, (clax_core::rights::RightType::Artifacts, "read"), &a)?
-            {
-                return Err(CoreError::NotFound);
-            }
-            admit(st, &who, &caller, member.as_ref(), &a)
-        })
-        .await
-        .ok()?;
+    let (person, claim, text) = readmit(s, aid, creds).await?;
     let slot = s.sockets.hold(&client);
     Some(LiveSocket::open(s, aid, &person, claim, text).map(|(l, w)| (l.holding(slot), w)))
+}
+
+/// Decides again a live socket of `aid` another host holds under seat
+/// connection `conn`, kept with `creds`, once that host lost what the
+/// socket carried (a Durable Object woken from hibernation): admitted
+/// again as [`reopen`] admits one of this server's, its seat taken again
+/// under `conn`. `None` when it may no longer open: the host closes it.
+pub async fn decide_again(
+    s: &AppState,
+    aid: &str,
+    creds: &clax_http::identity::SocketCredentials,
+    conn: &str,
+) -> Option<LiveDecided> {
+    let (person, claim, text) = readmit(s, aid, creds).await?;
+    Some(decided(s, aid, person, claim, text, conn, creds.clone()))
+}
+
+/// Who a live socket of `aid` kept with `creds` is now, admitted again
+/// ([`reopen`]): their person's public ID, seat claim, and whether they
+/// may read comments there; `None` when it may no longer open.
+async fn readmit(
+    s: &AppState,
+    aid: &str,
+    creds: &clax_http::identity::SocketCredentials,
+) -> Option<(String, Option<clax_core::seats::Claim>, bool)> {
+    let (creds, a, token) = (creds.clone(), aid.to_string(), s.token.clone());
+    let hosted = s.hosted.is_some();
+    s.store_call(move |st| {
+        let (who, session) = creds.reopen(st, &token)?;
+        // On a hosted daemon only a session or the token opened it.
+        if hosted && session.is_none() && !who.token {
+            return Err(CoreError::NotFound);
+        }
+        if let Some(sv) = &session
+            && !clax_http::hosted::session_reads(st, sv, &a)?
+        {
+            return Err(CoreError::NotFound);
+        }
+        let caller = who.caller(st, None).map_err(|_| CoreError::NotFound)?;
+        if caller.is_agent() {
+            return Err(CoreError::NotFound);
+        }
+        // The token on a hosted daemon is the owner's, scoped as the
+        // owner's session is.
+        let member = match &session {
+            Some(sv) => clax_http::hosted::MemberRights::of_session(st, sv)?,
+            None if hosted => Some(clax_http::hosted::MemberRights::owner(st)?),
+            None => None,
+        };
+        if session.is_none()
+            && let Some(m) = &member
+            && !m.allows_at(st, (clax_core::rights::RightType::Artifacts, "read"), &a)?
+        {
+            return Err(CoreError::NotFound);
+        }
+        admit(st, &who, &caller, member.as_ref(), &a)
+    })
+    .await
+    .ok()
 }

@@ -12,7 +12,9 @@
 //!   its artifact exists: it says nothing of the artifact.
 //! - `/_clax/session?code=&next=`: redeems a site code for a site session
 //!   beside the browser's state cookie ([`clax_http::site_access`]);
-//!   `/_clax/session/start?next=` begins a frame's handshake with a state.
+//!   `/_clax/session/start?next=` begins a frame's handshake with a state;
+//!   `/_clax/session/hand-back?code=&next=` relays a code to the framed
+//!   sign-in page that asked for it.
 //! - `/_clax/api/…`: the page runtime's backend, on this artifact alone
 //!   ([`super::site_api`]).
 //! - `/_clax/…`: the UI's files and the bridge (`crate::shell::static_file`);
@@ -101,6 +103,7 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
         )
         .route("/_clax/session", get(session))
         .route("/_clax/session/start", get(session_start))
+        .route(clax_http::site_access::HAND_BACK_PATH, get(hand_back))
         .route("/_clax/{*path}", get(crate::shell::static_file))
         .merge(site)
         .fallback(|| async { ApiError::not_found() })
@@ -117,6 +120,16 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
 /// code that does not redeem sets no session and sends the browser to
 /// `/site-signin` for `next` ([`clax_http::site_access::signin`]: a frame
 /// that sent none of the site's cookies gets the no-cookie page instead).
+/// The framed sign-in page's redemption, which names itself with
+/// `signin=frame` ([`clax_http::site_access::FRAMED_REDEEM_PARAM`]), lands
+/// instead back on that page when it is a frame of a private site's live
+/// root that another clax may show
+/// ([`clax_http::site_access::framed_signin`]), or, when the frame sent
+/// none of the site's cookies (the state cookie that page set was not
+/// kept), on its variant that says this browser does not keep this
+/// frame's sign-in and offers only **Open in a tab**; the shell's own handshake
+/// names nothing and keeps the redirect, so a hosted Clax signs its frame
+/// in again without a click.
 async fn session(
     State(s): State<AppState>,
     site: Extension<SiteRequest>,
@@ -134,6 +147,22 @@ async fn session(
         .store_call(move |st| st.site_code_redeem(&code, &aid, state.as_deref()))
         .await?;
     let Some((id, _, partitioned)) = redeemed else {
+        // The framed sign-in page's own redemption, in a frame another
+        // clax may show, lands back on that page, which carries the live
+        // root's framing: never a page only the shell may frame, nor a
+        // redirect off the site.
+        if q.signin.as_deref() == Some(sa::FRAMED_REDEEM_VALUE)
+            && let Some(page) = sa::framed_signin(
+                &s,
+                &headers,
+                &site.artifact,
+                &next,
+                sa::FramedSigninAfter::Redemption,
+            )
+            .await
+        {
+            return Ok(page);
+        }
         return Ok(sa::signin(&s, &headers, &next));
     };
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
@@ -154,6 +183,9 @@ async fn session(
 struct SessionQuery {
     code: Option<String>,
     next: Option<String>,
+    /// `frame` from the framed sign-in page
+    /// ([`clax_http::site_access::FRAMED_REDEEM_PARAM`]).
+    signin: Option<String>,
 }
 
 /// `/_clax/session/start?next=<path>`: the framed handshake's first step.
@@ -209,6 +241,17 @@ async fn session_start(
 #[derive(serde::Deserialize)]
 struct StartQuery {
     next: Option<String>,
+}
+
+/// `/_clax/session/hand-back?code=<code>&next=<path>`: the page the public
+/// host's `/site-signin` with `frame=1` ends on, top-level in the tab a
+/// framed sign-in page opened; it posts the code to that page alone
+/// ([`clax_http::site_access::hand_back_page`]).
+async fn hand_back(q: Query<SessionQuery>) -> Response {
+    clax_http::site_access::hand_back_page(
+        q.code.as_deref().unwrap_or(""),
+        q.next.as_deref().unwrap_or("/"),
+    )
 }
 
 /// On a clax's own server (`AppState::instance_link`), a site request it
@@ -346,7 +389,12 @@ async fn serve_file(
 ) -> Result<Response, ApiError> {
     let elsewhere = crate::hosted::reel_elsewhere(s, &rel);
     let served = content::serve_version(s, artifact.clone(), n, rel, current, req).await;
-    let missing = matches!(&served, Err(e) if e.status == StatusCode::NOT_FOUND);
+    // A file the current version lacks is a 404 response of its own (with
+    // the live root's policy); any other, an error.
+    let missing = match &served {
+        Ok(r) => r.status() == StatusCode::NOT_FOUND,
+        Err(e) => e.status == StatusCode::NOT_FOUND,
+    };
     if let (true, Some(to)) = (missing, elsewhere) {
         let id = artifact.as_str().to_string();
         if s.store_call(move |st| st.is_quickstart(&id)).await? {

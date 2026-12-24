@@ -44,11 +44,13 @@
 #
 # 1. creates the branch `prod` at the commit, unless it exists;
 # 2. creates, or updates, the repository ruleset `prod` on refs/heads/prod:
-#    a pull request, merged with a merge commit, with CI's `bazel`, `worker`
-#    and `version` checks passed; no deletion, no force push, signed commits;
-#    updates restricted to the bypass actors, the repository admins, who
-#    alone merge into prod (anyone with write access opens pull requests)
-#    and may push to it directly (no release step does: a release reaches it
+#    a pull request, merged with a merge commit; no deletion, no force
+#    push, signed commits; updates restricted to the bypass actors, the
+#    repository admins, who alone merge into prod (anyone with write access
+#    opens pull requests); and the ruleset `prod-checks` on it: CI's
+#    `bazel`, `worker` and `version` checks passed, with no bypass actor,
+#    so no one merges a release with CI red, an admin neither, and no one
+#    pushes to prod directly (no release step does: a release reaches it
 #    by its pull request's merge alone);
 # 3. creates the environment `production`, deployable from `prod` only, and
 #    sets its variables (PUBLIC_HOST, SITE_DOMAIN, STORE and
@@ -245,16 +247,32 @@ ruleset='{"name":"prod","target":"branch","enforcement":"active",'\
 '{"type":"update","parameters":{"update_allows_fetch_and_merge":false}},'\
 '{"type":"pull_request","parameters":{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,'\
 '"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,'\
-'"allowed_merge_methods":["merge"]}},'\
-'{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,'\
-'"required_status_checks":[{"context":"bazel","integration_id":15368},{"context":"worker","integration_id":15368},'\
-'{"context":"version","integration_id":15368}]}}]}'
+'"allowed_merge_methods":["merge"]}}]}'
 id="$(get "repos/$repo/rulesets?includes_parents=false" | json 'next((r["id"] for r in j if r["name"] == "prod"), None)')"
 if [ -n "$id" ]; then
     info "exists (ID $id); set to the rules above"
     write PUT "repos/$repo/rulesets/$id" "$ruleset"
 else
     write POST "repos/$repo/rulesets" "$ruleset"
+fi
+say "   Ruleset prod-checks on refs/heads/prod"
+# The required checks, in a ruleset of their own with no bypass actor: a
+# ruleset's bypass covers all its rules, and prod's must let the admins
+# update prod. GitHub applies every active ruleset on a branch, so a merge
+# needs bazel, worker and version passed whoever makes it, and CI's
+# version job is what judges the release current (scripts/check-release-current.sh).
+checks_ruleset='{"name":"prod-checks","target":"branch","enforcement":"active",'\
+'"conditions":{"ref_name":{"include":["refs/heads/prod"],"exclude":[]}},'\
+'"bypass_actors":[],'\
+'"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,'\
+'"required_status_checks":[{"context":"bazel","integration_id":15368},{"context":"worker","integration_id":15368},'\
+'{"context":"version","integration_id":15368}]}}]}'
+id="$(get "repos/$repo/rulesets?includes_parents=false" | json 'next((r["id"] for r in j if r["name"] == "prod-checks"), None)')"
+if [ -n "$id" ]; then
+    info "exists (ID $id); set to the rules above"
+    write PUT "repos/$repo/rulesets/$id" "$checks_ruleset"
+else
+    write POST "repos/$repo/rulesets" "$checks_ruleset"
 fi
 
 # branch_policy ENV BRANCH...: makes ENV deployable from the BRANCHes alone.

@@ -94,6 +94,46 @@ async fn fetch(ts: &TestServer, aid: &str, body: Value) -> (u16, Value) {
 }
 
 #[tokio::test]
+async fn a_wildcard_reaches_any_public_host_once_granted() {
+    let (ts, echo) = spawn().await;
+    let aid = app(&ts, json!({"net": {"hosts": ["*"]}})).await;
+    let grants = format!("/api/artifacts/{aid}/net-grants");
+    let req = json!({"url": "https://feeds.example.org/rss.xml"});
+
+    let (status, body) = fetch(&ts, &aid, req.clone()).await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (403, Some("not_granted")),
+        "{body}"
+    );
+    assert!(echo.0.lock().unwrap().is_empty());
+
+    let (status, body) =
+        send(authed(&ts, Method::PUT, &grants).json(&json!({"hosts": ["*"]}))).await;
+    assert_eq!(
+        (status, body["granted"].clone()),
+        (200, json!(true)),
+        "{body}"
+    );
+
+    let (status, body) = fetch(&ts, &aid, req).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["body"], "GET https://feeds.example.org/rss.xml");
+    // An `http` URL is asked over `https` first, and answered there.
+    let (status, body) = fetch(&ts, &aid, json!({"url": "http://news.example.net/feed"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], "https://news.example.net/feed");
+
+    // The wildcard does not reach an address that is not public.
+    let (status, body) = fetch(&ts, &aid, json!({"url": "https://intranet.example.com/"})).await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (403, Some("blocked_address")),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn a_fetch_needs_the_owners_grant_and_ends_with_its_revocation() {
     let (ts, echo) = spawn().await;
     let aid = app(
@@ -216,8 +256,8 @@ async fn refusals_before_any_request() {
             (403, "not_declared"),
         ),
         (
-            json!({"url": "http://api.example.com/"}),
-            (400, "https_only"),
+            json!({"url": "ftp://api.example.com/"}),
+            (400, "invalid_argument"),
         ),
         (
             json!({"url": "https://api.example.com/", "method": "CONNECT"}),

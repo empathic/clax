@@ -69,7 +69,8 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
                  WHERE id = ?1 AND hidden = 1 AND draft_inherit_net = 1)",
         take: Take::Update(&["id"]),
         why: "the artifact itself, deleted or not (get_artifact, site_open_to_world, \
-              link_access, reach, analytics_on, content_security_policy); for a hidden \
+              link_access, reach, analytics_on, content_security_policy, and with its \
+              declaration and hidden flag site_policy); for a hidden \
               draft also its live app, whose content_security_policy it follows \
               (site_sessions.rs content_security_policy)",
     },
@@ -126,8 +127,9 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
         rows: "artifact_id = ?1 OR artifact_id = (SELECT draft_of FROM artifacts
                  WHERE id = ?1 AND hidden = 1 AND draft_inherit_net = 1)",
         take: Take::Replace,
-        why: "the current declaration (capabilities_in_force: /_clax/api/artifact); a \
-              hidden draft's is its live app's",
+        why: "the current declaration (capabilities_in_force: /_clax/api/artifact; \
+              site_policy: the framing of its content, its frame capability); a hidden \
+              draft's is its live app's",
     },
     ClaxTable {
         name: "app_bundles",
@@ -587,7 +589,14 @@ mod tests {
         };
         let mia = st.github_sign_in(DAEMON, &user, false).unwrap().0;
         let aid = artifact(&st, None);
-        st.add_asset(DAEMON, &aid, "text/plain", b"notes").unwrap();
+        st.add_asset(
+            DAEMON,
+            &aid,
+            "text/plain",
+            b"notes",
+            &clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         let to = ShareTo::Person(mia.who.viewer.public_id.clone());
         let share = st
             .share_artifact(DAEMON, aid.as_str(), &to, ShareAccess::Viewer, None)
@@ -603,7 +612,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         st.publish_version(DAEMON, aid, p, None).unwrap();
     }
 

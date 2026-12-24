@@ -1,6 +1,6 @@
 // The Permissions panel's rows: what a page may use, one row each, with how
 // to take it back. Built from `GET /api/artifacts/<id>/permissions`.
-import { capabilityTitle, pendingItems } from "../caps/approval";
+import { type ClaxTitles, capabilityTitle, claxName, hostWords, pendingItems } from "../caps/approval";
 import type { PermissionState } from "../caps/grants";
 import type { PendingCapabilities } from "../api";
 
@@ -24,17 +24,49 @@ export type PermissionRow = { key: string; label: string; state: string; revoke:
 
 const since = (iso: string | null) => (iso && !Number.isNaN(Date.parse(iso)) ? `Allowed since ${new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}` : "Allowed");
 
+/** The IDs listed at `key` (`sites` or `share`) of the active declaration's
+ * `frame`, or the string `"*"` for a `share` of any site; none for anything else. */
+function frameList(inForce: Record<string, unknown>, key: "sites" | "share"): string[] | "*" {
+  const f = inForce.frame;
+  const v = f && typeof f === "object" ? (f as Record<string, unknown>)[key] : undefined;
+  if (key === "share" && v === "*") return "*";
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** Every clax ID the panel may name for `p`: those waiting to be framed, the
+ * approved ones, and those its `frame.share` lists; each list holds at most
+ * 16, so at most 32 distinct IDs (the waiting and the approved ones are
+ * both of `frame.sites`), one title read each. */
+export function claxIds(p: PermissionsView): string[] {
+  const sites = frameList(p.in_force, "sites");
+  const share = frameList(p.in_force, "share");
+  return [...new Set([...(p.pending?.frames ?? []), ...(sites === "*" ? [] : sites), ...(share === "*" ? [] : share)])];
+}
+
+/** The panel's one line on who may show this clax inside their pages, from
+ * the active declaration's `frame.share` (a statement of the page's own
+ * declaration, with no control); null when it shares with none. A clax is
+ * named by its ID, after its title where `titles` has it (`claxName`). */
+export function frameShareLine(p: PermissionsView, titles: ClaxTitles = new Map()): string | null {
+  const share = frameList(p.in_force, "share");
+  if (share === "*") return "This clax's declaration lets any website show it inside its pages, even while you are signed in to it.";
+  if (!share.length) return null;
+  return `This clax's declaration lets these claxen show it inside their pages: ${share.map(id => claxName(id, titles)).join(", ")}.`;
+}
+
 /** Rows for `p`, the ones waiting for approval first. `comments` is this
- * viewer's state of the page's comments, null where the page has none. */
-export function permissionRows(p: PermissionsView, comments: PermissionState | null): PermissionRow[] {
+ * viewer's state of the page's comments, null where the page has none. A
+ * clax the page frames, or waits to frame, is named by its ID, after its
+ * title where `titles` has it (`claxName`). */
+export function permissionRows(p: PermissionsView, comments: PermissionState | null, titles: ClaxTitles = new Map()): PermissionRow[] {
   const base = `/api/artifacts/${p.id}`;
   const rows: PermissionRow[] = [];
-  if (p.pending) for (const i of pendingItems(p.pending)) rows.push({ key: `pending:${i.name}`, label: i.label[0].toUpperCase() + i.label.slice(1), state: "Waiting for approval", revoke: null });
+  if (p.pending) for (const i of pendingItems(p.pending, true, titles)) rows.push({ key: `pending:${i.name}`, label: i.label[0].toUpperCase() + i.label.slice(1), state: "Waiting for approval", revoke: null });
 
   const hosts = p.net.declared;
   if (hosts.length) {
     const granted = p.net.grants.filter(g => hosts.includes(g.host));
-    const label = `${capabilityTitle("net")} (${hosts.join(", ")})`;
+    const label = `${capabilityTitle("net")} (${hostWords(hosts)})`;
     if (p.net.granted) rows.push({ key: "net", label, state: since(granted[0]?.granted_at ?? null), revoke: { method: "DELETE", path: `${base}/net-grants` } });
     else if (granted.length) rows.push({ key: "net", label, state: `Allowed for ${granted.length} of ${hosts.length} hosts`, revoke: { method: "DELETE", path: `${base}/net-grants` } });
     else rows.push({ key: "net", label, state: "Asks on first use", revoke: null });
@@ -44,9 +76,12 @@ export function permissionRows(p: PermissionsView, comments: PermissionState | n
   for (const g of p.db_read) rows.push({ key: `db:${g.source_id}`, label: `${g.title ?? g.source_id}'s data`, state: since(g.granted_at), revoke: { method: "DELETE", path: `${base}/db-grants/${encodeURIComponent(g.source_id)}` } });
   if (p.approved) {
     for (const name of Object.keys(p.approved.capabilities)) {
-      if (name === "net" || name === "sample") continue;
+      if (name === "net" || name === "sample" || name === "frame") continue;
       rows.push({ key: `approved:${name}`, label: capabilityTitle(name), state: `Approved for v${p.approved.version}`, revoke: { method: "DELETE", path: `${base}/capability-approval/${encodeURIComponent(name)}` } });
     }
+    // The claxen it frames: the active `frame.sites`, which holds the approved ones alone.
+    const sites = frameList(p.in_force, "sites");
+    if (sites !== "*" && sites.length) rows.push({ key: "approved:frame", label: `${capabilityTitle("frame")} (${sites.map(id => claxName(id, titles)).join(", ")})`, state: `Approved for v${p.approved.version}`, revoke: { method: "DELETE", path: `${base}/capability-approval/frame` } });
   }
   if (comments === "granted") rows.push({ key: "comments", label: "Comments by the page", state: "Allowed on this device", revoke: "local" });
   else if (comments === "prompt") rows.push({ key: "comments", label: "Comments by the page", state: "Asks on first use", revoke: null });

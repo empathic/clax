@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import type { PendingCapabilities } from "../api";
 import ApprovalDialog from "./ApprovalDialog.svelte";
 
 const pending = { version: 2, capabilities: ["net"], hosts: ["a.clax.invalid"], declaration_sha256: "a".repeat(64) };
@@ -61,5 +63,40 @@ describe("ApprovalDialog", () => {
     const b = show();
     b.button("Approve").click();
     expect([b.calls.close.mock.calls.length, b.calls.approve.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("approves the list it opened with, and closes back to the bar when the live list changes under it", () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const opened: PendingCapabilities = { version: 3, capabilities: [], hosts: [], frames: [B], declaration_sha256: "a".repeat(64) };
+    const live = writable(opened);
+    const now = fromStore(live);
+    const calls = { approve: vi.fn(), notNow: vi.fn(), close: vi.fn() };
+    const target = document.createElement("div");
+    document.body.append(target);
+    const c = mount(ApprovalDialog, { target, props: { get pending() { return now.current; }, title: "Forecast", busy: false, owner: true, onApprove: calls.approve, onNotNow: calls.notNow, onClose: calls.close } });
+    open.push({ unmount: () => unmount(c) });
+    flushSync();
+    const approve = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(b => b.textContent === "Approve")!;
+    // The same list read again (a new object) changes nothing.
+    live.set({ ...opened, frames: [B] });
+    flushSync();
+    expect(calls.close).not.toHaveBeenCalled();
+    expect(approve.disabled).toBe(false);
+    // A withdrawal elsewhere makes C wait too, under the same version and digest:
+    // a click already on its way approves nothing, and the dialog closes back to the bar.
+    live.set({ ...opened, frames: [C, B] });
+    approve.click();
+    expect(calls.approve).not.toHaveBeenCalled();
+    flushSync();
+    expect(calls.close).toHaveBeenCalled();
+    expect(approve.disabled).toBe(true);
+    expect(document.querySelector("[role=dialog]")!.textContent).toContain(`other claxen (${B})`);
+    expect(document.querySelector("[role=dialog]")!.textContent).not.toContain(C);
+  });
+
+  it("Approve hands back the list it opened with", () => {
+    const d = show();
+    d.button("Approve").click();
+    expect(d.calls.approve).toHaveBeenCalledWith(pending);
   });
 });

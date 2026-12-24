@@ -229,6 +229,16 @@ sh_test(
     data = [":all"] + RELEASE_FILES,
 )
 
+# scripts/check-release-current.sh (CI's `version` job on pull requests
+# into prod, and Deploy prod's candidate job) in a scratch repository:
+# the newest release's pin and carry in the release branch, and a branch
+# cut before a tag or a carry refused.
+sh_test(
+    name = "release_current",
+    srcs = ["test-check-release-current.sh"],
+    data = [":all"],
+)
+
 # scripts/setup-prod-github.sh against a fake gh: its dry run, its writes
 # when told to act, and a second run over what the first made.
 sh_test(

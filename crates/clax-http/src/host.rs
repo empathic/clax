@@ -91,15 +91,21 @@ impl SiteHosts {
     /// `id`'s site origin on `scheme`, naming `port` unless it is the
     /// scheme's default (80 for `http`, 443 for `https`).
     pub fn origin(&self, id: &ArtifactId, scheme: &str, port: Option<u16>) -> String {
-        let default = match scheme {
-            "http" => Some(80),
-            "https" => Some(443),
-            _ => None,
-        };
-        match port.filter(|p| Some(*p) != default) {
-            Some(p) => format!("{scheme}://{id}.{}:{p}", self.domain),
-            None => format!("{scheme}://{id}.{}", self.domain),
-        }
+        origin_of(scheme, &self.domain, id, port)
+    }
+}
+
+/// `id`'s site origin under site domain `domain` on `scheme`, naming `port`
+/// unless it is the scheme's default (80 for `http`, 443 for `https`).
+pub fn origin_of(scheme: &str, domain: &str, id: &ArtifactId, port: Option<u16>) -> String {
+    let default = match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    };
+    match port.filter(|p| Some(*p) != default) {
+        Some(p) => format!("{scheme}://{id}.{domain}:{p}"),
+        None => format!("{scheme}://{id}.{domain}"),
     }
 }
 

@@ -403,7 +403,9 @@ and the tool result carries `waiting`, one line such as `Waiting for
 approval in Clax: the internet (api.example.com), Claude.` (the
 labels are the Clax shell's approval bar's: the internet, Claude, sign-in,
 Clax's controls, notifications, sharing, files, the camera, your
-location). A version that needs no approval carries no `waiting`.
+location, and last other claxen, with the IDs of the `frame.sites` entries
+that wait, which the bar names by title and ID where it can). A version that needs
+no approval carries no `waiting`.
 
 When the version is served under a `clax@` root and its page text (HTML,
 JavaScript and SVG files) still calls the legacy runtime it is not served
@@ -1939,7 +1941,9 @@ app's versions with the bundle each carries.
   bundle its uploader. `published_by` names them by display name, else
   GitHub login, else "Someone", with the GitHub login when linked and
   their public ID (the owner's own for the owner; null for an owner with
-  none), which alone tells two people apart. `GET
+  none), which alone tells two people apart, and `known`: false, with the
+  name `Unknown`, for a version, bundle or artifact whose author was
+  never recorded (see "Attribution"), which is never shown as the owner. `GET
   /api/artifacts/<id>` adds `forks` (its live forks' count) and `app`:
   null when no version carries a bundle, else `{version, bundle_version,
   installs, published_by, owner}` of the newest bundle. The web shell's
@@ -3217,6 +3221,31 @@ moves under `data/users/<owner ID>/` with a new version, unless the owner
 already has one at that path, in which case the owner's stays and the old
 one is left where it was. The folded viewer's old public ID names no one
 from then on; it leaves every `presence` list and room at once.
+
+### Attribution
+
+Every write that records an author names it explicitly, and nothing becomes
+the owner's because a field was left empty. An author is stored as `*owner`
+for the owner's own writes and their agents', or as a person's public ID:
+
+- **Artifacts, versions, uploads, app bundles, drafts and forks** name their
+  maker or publisher: a person's agent's person (the owner for a grant of
+  the owner's row), a person in their browser, the owner and the owner's
+  agents (the daemon token, by hand or through a session), and ClaxBot's
+  run's person for what a run makes or publishes ("ClaxBot for that
+  person"). A write that names none is refused 400 `author_required`; so
+  is a change of an artifact's title, description, icon or capabilities.
+- **Agent comments** name their session (its person is the author) or,
+  for a reply no session writes (ClaxBot's), the person the run acts for
+  (`comments.agent_person`); one with neither is refused 400
+  `author_required`. ClaxBot's reply is posted as `ClaxBot (for <person>)`
+  and the shell shows it so, never as the owner's agent.
+- **Reading.** A row written before authors were required may hold none.
+  Viewers see such an author as unknown, never as the owner: an app's
+  `published_by` and `owner` cards carry `known: false` and the name
+  `Unknown` (the shell's byline says "Unknown author"), and cards of a
+  recorded author carry `known: true`. Rights and reach still treat such
+  a row as the owner's, as they did when it was written.
 
 ### Browser login
 
@@ -8302,13 +8331,14 @@ it needs a root contract, declared or carried. Publishing refuses a contract
 or a version the daemon does not serve (`contract_unsupported`). Render
 without a capability first and light features up when its `available`
 resolves `true`: it is `false` for a name the page did not declare and
-outside the Clax viewer (on the artifact's own site opened directly, `db`,
-`assets`, `user` and `room` still work). `permissions` and `user` need no
+outside the Clax viewer (on the artifact's own site opened directly, or
+framed by any page but the viewer's, `db`, `assets`, `user` and `room`
+still work). `permissions` and `user` need no
 declaration.
 
 A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, whether or not it has a `clax.json` yet, and declaring `clax@1.0` removes `window.claude`, so port the page's calls in that version: `await window.claude.use("x")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`. A publish whose files still call `window.claude` answers `warnings` naming each line.
 
-A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
+A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Each clax a `frame.sites` lists (the claxen a page frames, by ID) waits for approval the same way, on its own; `frame.share` never waits. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
 - `artifact`: `publish(html)` saves a complete document
   (starting `<!doctype html>`) as a new version, and every open view reloads
@@ -8356,11 +8386,24 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
 - `net` (Clax's own): `fetch(url, {method, headers, body})` resolves
   `{status, ok, url, headers, text(), json()}`, made by the daemon (the
   page itself cannot connect). Declare every host,
-  `{"net": {"hosts": ["api.example.com"]}}`; only `https` URLs on those
-  hosts are fetched, at most 5 MB each way and 20 s. The person is asked
-  once per app for its host list. Only the person's own views get it:
+  `{"net": {"hosts": ["api.example.com"]}}`, or `["*"]` for any site
+  (a feed reader, say); `https` and `http` URLs on those hosts are
+  fetched, an `http` one over `https` when the host answers there, at
+  most 5 MB each way and 20 s. The person is asked once per app for its
+  host list. Only the person's own views get it:
   elsewhere `clax.net.available` is `false`. Types:
   `net/1.0/net.d.ts`.
+- `frame` (declaration only: `window.clax` has no `frame`): one clax shown
+  in another's `<iframe>`, when both declare it. The page that frames lists
+  the claxen it shows by artifact ID, `{"frame": {"sites": ["<ID>"]}}`; each
+  waits for the person's approval, as a `net` host does. The clax framed
+  lists who may show it, `{"frame": {"share": ["<ID>"]}}`, or `"*"` for any
+  site; that never waits. At most 16 IDs in each list, never the artifact's
+  own. Frame the root of the other clax's own site (its current version:
+  the page's own origin with its ID replaced by the other's), never a
+  `/_clax/` address or a pinned version. It runs there as an ordinary site
+  with no Clax shell: no bridge to the page around it, and no comments,
+  prompts or capabilities relayed through it.
 - `shell` (Clax's own): `highlight(control)` rings one of Clax's controls,
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now
@@ -8795,6 +8838,92 @@ the page runs, a live listener stops receiving that app's changes at once;
 its error callback gets `not_granted` at its next refresh (after a reconnect
 of the event stream), and any later `get()` rejects `not_granted`.
 
+### Framing other claxen
+
+A clax (A) may name other claxen it frames, and a clax (B) may name who
+may frame it, both in the capability `frame`:
+
+```json
+{"frame": {"sites": ["8r4m0nay3c5v"]}}
+{"frame": {"share": ["7q3k9mzx2b4t"]}}
+{"frame": {"share": "*"}}
+```
+
+`frame.sites` lists the claxen A frames, by artifact ID (never a URL).
+`frame.share` lists the claxen that may frame B, the same way, or is the
+string `"*"`, any site. Each list holds at most 16 entries, repeats
+included, never the artifact's own ID; a repeated ID is then kept once.
+`frame` takes only `sites`, `share` and `version`, and `"*"` is accepted in
+`share` alone. Anything else is 400 `invalid_capabilities` on publish and
+`PATCH`; a list naming the artifact's own ID is refused where the artifact
+exists (a `PATCH`, a new version, a push, a restore). A restore of a
+version whose `frame` declaration no longer validates (one recorded before
+`frame` was a capability, out of shape or naming the artifact itself) is
+refused the same way, 400 `invalid_capabilities`.
+
+Declaring `frame.sites` grants nothing alone: each listed clax waits for
+approval on its own, as a `net` host does (see "Approving capabilities"),
+and the active declaration (`capabilities_in_force`, and the
+`capabilities` a site's page reads) holds `frame.sites` cut to the approved
+IDs, without the key when none is approved (and without `frame` when it
+then holds nothing but its `version`). An approval covers only the
+waiting IDs it names in `frames` (see `PUT …/capability-approval`), so a
+client that shows the person no sites approves none. A version that drops
+an ID un-approves it. `frame.share` never waits: it is active as declared.
+`frame` is served at no capability version, so a `frame` that names a
+`version` is refused (400 `contract_unsupported`, see "Runtime
+capabilities").
+`frame` is not a runtime capability: `window.clax` has no `frame`.
+
+Each side's headers follow from its own active declaration alone; neither
+artifact is looked up, and the browser enforces both (the headers a site is
+served with are described under "Security model"):
+
+- B's live root (its current version's pages and files at paths not under
+  `/_clax/`, and a 404 of such a path its current version lacks) carries
+  `frame-ancestors 'self' <shell> <site origin of each frame.share ID>`,
+  or `frame-ancestors 'self' <shell> *` for `"*"` (`*` matches no
+  `clax://app`, so the shell origins stay). A site origin is
+  `<scheme>://<ID>.<site domain>[:port]`, as B's own is
+  (`http://<ID>.localhost:<port>` on a local daemon,
+  `https://<ID>.<site domain>` on a hosted Clax, `clax://<ID>.c` in the
+  Clax app). Everything else of B (`/_clax/v/<n>/…`, a draft revision
+  under `/_clax/draft/`, the rest of `/_clax/`) and a live page's snapshot
+  keep the shell-only framing, and so does every response of a draft
+  artifact (one made by `POST /api/drafts`), whatever its `frame.share`
+  says: a pinned version, a draft revision or a draft artifact never
+  renders in another site's frame. A draft artifact's own approved
+  `frame.sites` still applies to what its content frames.
+- A's own content, while A is at `self` (its pages and files at the root,
+  under `/_clax/v/<n>/` and a draft's, but a file served immutable), carries
+  the lockdown followed by `; frame-src 'self' data: blob: <site origin of
+  each approved frame.sites ID>`, only when A has an approved site. With
+  none, every policy is the lockdown as it was. At `unrestricted` A's
+  content has no source restrictions, so it frames any site that lets it.
+- B renders in A's frame only when both hold: A has approved B and B names
+  A (or `"*"`). Every frame above B must be allowed too, so B framed by A
+  inside the shell needs both the share and the shell's origin, which B
+  always names.
+- A withdrawn approval, a version that drops an entry, or a share removed
+  changes the header on the next response, a `304` included: a revalidated
+  response whose policy `frame` widens names that policy in its `ETag`, so
+  a copy kept from before is answered `200` with the policy now current.
+- A world-open B is read in another site's frame as an anonymous visitor,
+  whose visitor cookie is partitioned there (see "Security model"). A
+  private B framed with no site session shows a sign-in page in the frame
+  (see "Security model", the framed sign-in): its **Sign in to view**
+  opens the public origin's `/site-signin` in a new tab, which mints a
+  partitioned code bound to the frame's state and ends on a page of B's
+  own origin that posts the code to the frame (to B's origin alone) and
+  closes once the frame acknowledges it; the frame redeems it beside its own partitioned state cookie
+  and renders signed in, its holder checked on every request as anywhere
+  on the site. **Open in a tab** opens B in a tab instead: B top-level
+  on a hosted Clax, B in the shell (`/a/<ID>`) on a local daemon. The
+  bridge of a page framed by any page but the shell's behaves as it does
+  top-level: it posts nothing to its parent, waits for no welcome, and its
+  shell capabilities are unavailable at once (`db`, `assets`, `user` and
+  `room` work against its own site).
+
 ### Approving capabilities
 
 The gated capabilities are `net`, `sample`, `shell`, `notify`, `share`,
@@ -8806,7 +8935,9 @@ declaration in force is the declaration without what waits: `net.hosts`
 cut to the approved hosts, and `net` gone when none is approved. A gated
 name declared at a `version` whose major differs from the approved
 declaration's (no `version` is `1.0`) waits as a new name does; a minor
-change does not wait.
+change does not wait. `frame` is not a gated name, but each entry of its
+`frame.sites` waits as a `net` host does (see "Framing other claxen"):
+`frame.sites` is cut to the approved IDs.
 
 **Who approves.** Only the person who answers for the artifact, in Clax
 itself: on a local Clax its owner alone (a maker who is not the owner gets
@@ -8817,46 +8948,84 @@ never a page (403 `not_for_pages`, for a request carrying
 `x-clax-via: page`). Publishing, creating a version and restoring never
 approve, whoever does it. Declarations in force before approvals existed
 count as approved (by `migration`), and versions Clax itself seeds or
-updates for its quickstart are approved by `clax`.
+updates for its quickstart are approved by `clax`; neither approves a
+`frame.sites` entry, and no approval recorded before `frame` was a
+capability keeps one (migration 81 takes them out), so those sites wait.
 
 **What waits.** The artifact view (`GET /api/artifacts/<id>`) always
 carries `capabilities_in_force`; for a caller who may approve it also
 carries `may_approve: true` and `pending_capabilities`, `{version,
-capabilities, hosts, declaration_sha256}` (`null` when nothing waits):
-the gated names the current version declares that the approval does not
-cover and the `net` hosts it does not list, with the SHA-256 of the
-declaration they come from. A publish, new-version or restore answer
+capabilities, hosts, frames, declaration_sha256}` (`null` when nothing
+waits): the gated names the current version declares that the approval
+does not cover, the `net` hosts it does not list, and the `frame.sites`
+IDs it does not list, with the SHA-256 of the declaration they come
+from. A publish, new-version or restore answer
 carries `pending_capabilities` the same way. Every artifact read by a
 site's page (a caller of the artifact's own site) serves the declaration in
 force as its `capabilities`. The artifact's event topic carries
 `{"type": "permissions", "artifact_id"}` when an approval changes.
 
 - `PUT /api/artifacts/<id>/capability-approval`, body `{version,
-  declaration_sha256}` (both required: 400 `invalid_args`), the
-  `pending_capabilities` the person was shown: approves the current
-  version's declaration, recorded by `owner` or `person:<ID>`; answers
-  `{approval, in_force}`. 409 `stale_version` with `current` when a
-  version was published, or the declaration changed, since what was shown;
+  declaration_sha256, frames?}` (the first two required: 400
+  `invalid_args`), the `pending_capabilities` the person was shown:
+  approves the current version's declaration, recorded by `owner` or
+  `person:<ID>`; answers `{approval, in_force}`, `approval` being
+  `{version, capabilities, approved_at, by}` with the declaration as
+  recorded. `frames` is an array of the artifact IDs of the waiting
+  `frame.sites` entries the person was shown: of `frame.sites` only those
+  and the ones already approved become approved, and the rest wait on
+  (`pending_capabilities.frames` still lists them). Without `frames`, or
+  with `[]`, no new site is approved and everything else is, as before; a
+  client written before `frame` sends none. An ID in `frames` that the
+  current declaration does not list in `frame.sites` is 400
+  `invalid_args`, and nothing is recorded. 409 `stale_version` with
+  `current` when a version was published, or the declaration changed,
+  since what was shown;
   403 `draft` for a draft, which is held to its app's approval. Same
   origin only (403 `forbidden_origin`). The owner's approval also grants the
   `net` hosts and the `sample` that waited; a hosted maker's approval puts
   the declaration in force and leaves those grants to the owner's answer on
   the page's first use.
 - `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes one gated
-  name out of the approval, so the current declaration of it waits again;
-  `{withdrawn, in_force}`, `withdrawn` false when it was not approved.
-  Grants stay until revoked on their own routes. 400 `invalid_args` for a
-  name that needs no approval; 403 `draft`; same origin only.
+  name out of the approval, so the current declaration of it waits again.
+  For `frame` it takes out only the approved `frame.sites`, so each entry
+  waits again, and `frame.share`, which never waits, stays.
+  `{withdrawn, in_force}`, `withdrawn` false when nothing of the name was
+  approved (for `frame`, no site), and then nothing changes. Grants stay
+  until revoked on their own routes. 400 `invalid_args` for any other name;
+  403 `draft`; same origin only.
 - `GET /api/artifacts/<id>/permissions`: `{version, declared, in_force,
   approved, pending, net: {declared, waiting, grants, granted}, sample:
   {granted, granted_at}, db_read: [{source_id, title, granted_at}]}`: what
   the Permissions panel shows (`pending` as `pending_capabilities`; `net`
   as `GET …/net-grants` with `waiting`, the hosts that wait for approval).
 
+In the Clax shell, the approval bar and its dialog name what waits in
+`frame.sites` last, as "other claxen", each clax by its ID, after its
+title where the viewer lists it (`GET /api/artifacts?artifact=<ID>`):
+`“Budget” (8r4m0nay3c5v)`. The title is cut to 40 characters, its double
+quotes shown as `'`, its brackets, commas, control characters and
+direction marks as spaces and each run shaped as an ID as `…`, so it
+never stands in for the ID nor reads as another entry; the share line below names
+claxen the same way. The
+Permissions panel lists them as one row waiting for approval, with
+**Review**; the approved ones (the active `frame.sites`) as one row,
+"Other claxen (…)", "Approved for v<n>", whose **Revoke** withdraws
+`frame`, shown only while at least one site is approved; and, under the
+rows, one line on who the active `frame.share` lets show this clax inside
+their pages: the claxen it names, or for `"*"` any website, even while the
+viewer is signed in to it. That line states the page's declaration and
+has no control. What a page may frame is in its response's headers, so a
+withdrawal of a `frame.sites` entry reloads every open view of the
+current version at once, as does an approval in the view that made it;
+an open view that only gained sites through an approval elsewhere offers
+Reload in its top bar instead. Any other change of `frame` is
+judged as a change of a name that needs no approval.
+
 All three are 404 for an unknown artifact. A change to the declaration
 narrows the approval to what is still declared and revokes the `net` and
-`sample` grants it no longer covers; a name or host a later version
-declares again asks again. A declared but unapproved capability answers
+`sample` grants it no longer covers; a name, host or `frame.sites` entry a
+later version declares again asks again. A declared but unapproved capability answers
 403 `not_approved` on `net:fetch`, `sample` and the `sample-grant` write,
 where an undeclared one answers `not_declared`. The `net-grants` write
 grants only the hosts in force and answers 400 `not_declared` when none is.
@@ -8872,9 +9041,15 @@ it declares and the owner allows; at `unrestricted` too, `net` keeps its
 declaration, approval and grants.
 
 **Declaring.** `{"net": {"hosts": ["api.example.com", "cdn.example.com"]}}`:
-1 to 32 lowercase host names (at least two labels, the last not numeric;
-no scheme, port, path, wildcard, trailing dot or IP address). A repeated
-host is kept once. Anything else is 400 `invalid_capabilities` on publish
+1 to 32 entries, each a lowercase host name (at least two labels, the last
+not numeric; no scheme, port, path, trailing dot or IP address) or `"*"`,
+which stands for every host: `{"net": {"hosts": ["*"]}}` asks for any site
+(a feed reader, whose hosts its person names). No other wildcard is taken
+(`*.example.com` is refused). `"*"` is an entry like any other: it waits
+for approval when a version adds it, it is granted and revoked as `"*"`,
+and Clax names it "any site" wherever it shows hosts. While it is in force
+and granted, a fetch may name any host; the address rule below still
+holds. A repeated host is kept once. Anything else is 400 `invalid_capabilities` on publish
 and `PATCH`. Declaring grants nothing alone.
 
 **Consent.** The owner's grants are kept per artifact and host (migration
@@ -8922,8 +9097,17 @@ lifetime or validator and no `Set-Cookie`, `Vary: *`, `no-store` or
 revalidates it when stale (at most 100 MiB under `CLAX_HOME/net-cache`).
 The daemon, for the first request and each redirect:
 
-- takes only `https` URLs without a user name or password;
-- takes only a host the live version declares, the approval covers (403 `not_approved` for one that waits for approval, see "Approving capabilities") and the owner granted;
+- takes only `https` and `http` URLs without a user name or password
+  (400 `invalid_argument` for another scheme);
+- asks an `http` URL on its default port over `https` first, and over
+  `http` only when that attempt gets no answer within 5 s (resolution,
+  connection or TLS fails, or it times out): any HTTP answer over `https`,
+  an error status included, is the hop's answer, and the answer's `url`
+  says which scheme answered. An `http` URL that names a port is asked as
+  written. An `https` URL is never asked over `http`. Nothing is
+  remembered between fetches, and an `http` URL is never answered from
+  the cache;
+- takes only a host the live version declares (by name, or with `"*"`), the approval covers (403 `not_approved` for one that waits for approval, see "Approving capabilities") and the owner granted;
 - resolves the host and refuses it if any address is not public unicast
   (loopback, private, shared, link-local, multicast, unspecified,
   documentation, benchmarking or reserved, IPv4 inside IPv6 judged as
@@ -8931,7 +9115,8 @@ The daemon, for the first request and each redirect:
   cannot move the request;
 - follows at most 3 redirects (`301`, `302`, `303`, `307`, `308`), `303`
   and a `301`/`302` after a `POST` continuing as `GET` without a body; a
-  redirect to another origin (host or port) keeps only the page's
+  redirect to another origin (host or port, so `http` and `https` of one
+  host too) keeps only the page's
   `Accept`, `Accept-Language`, `Content-Type` and `User-Agent` headers;
 - drops the page's `Cookie`, `Host`, `Content-Length`, `Expect`,
   `Proxy-*`, `Sec-*` and hop-by-hop headers, and the response's
@@ -8942,7 +9127,8 @@ Bodies are capped at 5 MB each way, and the whole fetch at 20 s. Errors:
 404 for an unknown artifact; 403 `not_declared` (the URL's host is not
 declared, or nothing is), `not_granted` (not allowed by the owner),
 `redirect_refused`, `blocked_address`; 400 `invalid_argument` (a malformed
-URL, method, header or body) or `https_only`; 413 `too_large`; 504
+URL, method, header or body, or a URL that is neither `https` nor
+`http`); 413 `too_large`; 504
 `timeout`; 502 `too_many_redirects` or `upstream_error` (resolution,
 connection, TLS).
 
@@ -8953,9 +9139,11 @@ elsewhere. `clax.net.fetch(url, init)` resolves
 `blob()` of an image is shown with `URL.createObjectURL`, which the policy
 allows as `blob:`); the types are in
 `net/1.0/net.d.ts`. The shell refuses, before
-any request, a URL that is not `https` (`https_only`) or whose host is not
-declared (`not_declared`). The daemon's `not_granted` asks the owner once
-per view ("Let “A” use the internet?", naming every declared host, the
+any request, a URL that is neither `https` nor `http`
+(`invalid_argument`) or whose host is not declared by name or with `"*"`
+(`not_declared`). The daemon's `not_granted` asks the owner once
+per view ("Let “A” use the internet?", naming every declared host, or
+"any site on the internet" when `"*"` is declared, the
 text scrolling when long; Allow or Don't allow); Allow grants exactly the
 hosts shown and the fetch is tried again, and
 the grant stands in later views. The app's inspect view never asks: there
@@ -12549,11 +12737,23 @@ was made; and a run's end, sent until it is acknowledged.
   being a hosted Clax's public origin, or a local daemon's
   `http://localhost:<port>` and `http://127.0.0.1:<port>` (a policy names
   no IPv6 literal, so a shell at `[::1]` frames no site), and in the Clax
-  app its shell origin too. So a page loads and fetches its own site alone
+  app its shell origin too. The artifact's active `frame` widens two parts
+  ("Framing other claxen"): its live root (its current version's pages and
+  files at paths not under `/_clax/`, and the 404 of such a path its
+  current version lacks, which is sent with this policy rather than as an
+  error under `/_clax/` is, so a framed page's link to a page it does not
+  have shows the 404 rather than a refused frame) names after `<shell>` the
+  site origin of each artifact its `frame.share` names, or `*`; and its own
+  content at `self`, but a file served immutable, ends with `; frame-src
+  'self' data: blob:` and the site origin of each approved `frame.sites`
+  entry. A redirect keeps the shell's framing: a browser checks
+  `frame-ancestors` on the response it renders, not on a redirect it
+  follows. So a page loads and fetches its own site alone
   (its files, the bridge, its assets, its `/_clax/api/`), and `data:` and
-  `blob:` URLs; it loads no script, style, font, image, media, frame or
-  worker from another site, posts no form, and reaches the network only
-  through the `net` capability. A request there for a service worker's
+  `blob:` URLs; it loads no script, style, font, image, media, frame (but
+  an approved `frame.sites` entry's live root) or worker from another
+  site, posts no form, and reaches the network only through the `net`
+  capability. A request there for a service worker's
   script (`Service-Worker: script`), of any path, is answered with Clax's
   own script, which installs, unregisters itself and handles no fetch: a
   page's own worker never runs, and one registered before is removed at its
@@ -12594,7 +12794,9 @@ was made; and a run's end, sent until it is acknowledged.
   until they are reinstated. Without one, a navigation (a browser's
   `Sec-Fetch-Mode: navigate` of a document or frame, or a `GET` that
   accepts `text/html` and names no subresource) is sent (302) to the main
-  origin's `/site-signin?host=<site host>&next=<path>&state=<state>`, and
+  origin's `/site-signin?host=<site host>&next=<path>&state=<state>`
+  (a frame of its live root that another clax may show gets the framed
+  sign-in page instead, below), and
   anything else answers 401 `site_session_required`. Such a site's
   responses are private to the browser: `Cache-Control` `private,
   no-cache` (the current version), `private, max-age=31536000, immutable`
@@ -12615,7 +12817,8 @@ was made; and a run's end, sent until it is acknowledged.
   alone (the public origin, or a local daemon's loopback names at its
   port; its page runs only its own script and only the shell may frame
   it), and the shell asks `POST /api/artifacts/<id>/site-code` (`{"next":
-  "<path>", "partitioned": true, "state": "<state>"}`, the owner's
+  "<path>", "partitioned": true, "state": "<state>"}`, and `"hand_back":
+  true` for the framed sign-in's tab below; the owner's
   credential on a local daemon, the browser's session on a hosted Clax; 400
   without a state, 404 for who may not read it) for `{"src": "<site
   origin>/_clax/session?code=<code>&next=<path>"}`. `/site-signin` (400
@@ -12630,10 +12833,90 @@ was made; and a run's end, sent until it is acknowledged.
   `/a/<ID>`, and every other sign-in to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
-  local daemon's owner cookie is not sent there). The cookie is
+  local daemon's shell frame takes the shell's code). A top-level visit
+  on a hosted Clax carries the browser's session cookie. On a local daemon
+  it carries the owner cookie (on every path of the daemon's host) but
+  never the session's proof, which the browser keeps in the origin's
+  storage, and a cookie without its proof is no credential: the gate
+  refuses such a visit, so a local owner's browser signs a site in through
+  the shell's code (and a framed sign-in's tab through the page below that
+  presents the proof). The cookie is
   `SameSite=None; Secure; Partitioned` for a frame, else `SameSite=Lax`;
   `next` is a path on that host of at most 2048 bytes (anything else is
   `/`). A session lasts an hour from its last use.
+- **The framed sign-in.** A framed navigation (`Sec-Fetch-Dest: iframe`)
+  of a private site's live root (a path not under `/_clax/`) that finds no
+  site session, on an artifact whose active `frame.share` is not empty (so
+  a clax other than the shell may frame it; never a draft artifact or a
+  live page), is answered 200 with a page of the site in place of the
+  sign-in redirect: a **Sign in to view** button and an **Open in a tab**
+  link (`target="_blank"`, `rel="noopener"`; on a hosted Clax the same
+  address, on a local daemon the public origin's `/a/<ID>`, the clax in
+  the shell, as a top-level visit of the site there would end on the
+  refused `/site-signin`). When the browser blocks the tab the button
+  opens, the page says so and points to the link. It sets
+  the browser's state in the partitioned state cookie, says nothing of the
+  artifact, is `no-store`, and its `Content-Security-Policy` is
+  `default-src 'none'; script-src 'nonce-<n>'; style-src 'nonce-<n>';
+  base-uri 'none'; form-action 'none'; ` and the live root's
+  `frame-ancestors` (the shell and whom `frame.share` names, or `*`). In a
+  frame that sent none of the site's cookies it also posts
+  `clax:no-cookie` and answers `clax:storage-access` as the no-cookie page
+  does (below), so the shell's own frame is told as before. The button
+  opens (`window.open`, on the click) the public origin's
+  `/site-signin?host=<site host>&next=<path>&state=<the frame's
+  state>&frame=1` in a new tab: top-level, so the browser's own session
+  there decides as above (signed out, the sign-in page and back; without
+  the right, the artifact's page). With `frame=1` a code is minted only
+  for an artifact whose active `frame.share` is not empty; any other
+  answers as one the browser may not read (the artifact's page, and 404
+  from `site-code` with `"hand_back": true`), so a clax that shares to no
+  one cannot be told from one the visitor cannot read. The code is partitioned,
+  bound to the frame's state, and sent to the site's
+  `/_clax/session/hand-back?code=<code>&next=<path>` in place of
+  `/_clax/session`: a page that takes the code out of its address, posts
+  `{"type": "clax:site-code", "code", "next"}` to `window.opener` with its
+  own origin as the target (a window of another origin gets nothing), and
+  closes only when the opener answers `{"type": "clax:site-code-taken"}`
+  from that origin; otherwise (no opener, an opener of another origin, a
+  code not of a code's form) it stays open, saying the sign-in is done and
+  to return to the page, so a page of another origin that opens the
+  address learns nothing from whether the tab closes. It runs only its own script and style (a nonce), loads nothing,
+  is `no-store` and `Referrer-Policy: no-referrer`, and its policy ends
+  `frame-ancestors 'none'`. On a local daemon the tab's navigation carries
+  the owner browser session's cookie but never its proof, so
+  `/site-signin?…&frame=1` whose `host` names a site answers, to every
+  browser, a page of the public origin (read from no store; `no-store`,
+  `Referrer-Policy: no-referrer`, its own script and style alone (a
+  nonce), `connect-src 'self'`, `frame-ancestors 'none'`) that presents
+  the proofs the browser keeps to that site's
+  `POST /api/artifacts/<id>/site-code`, named in the page, with `"hand_back": true` (the code
+  is then partitioned and its `src` is the hand-back page) and goes on to
+  that `src`; refused, it says how to open Clax. `/site-signin` without
+  `frame=1`, or for a host that is no site, keeps its refusal there. The sign-in page takes the message only from
+  the window it opened and its own origin, answers that window
+  `{"type": "clax:site-code-taken"}` at its own origin, and goes to
+  `/_clax/session?code=<code>&next=<path>&signin=frame`, which redeems it
+  beside the frame's partitioned state cookie and sets the partitioned
+  site cookie. A code that does not redeem there (another browser's, a
+  used one) lands back on the sign-in page, never on a redirect, so nothing
+  loops without a click and **Open in a tab** stays. When that redemption
+  sent none of the site's cookies, the browser did not keep the state
+  cookie the sign-in page set (it keeps even partitioned cookies from the
+  frame), so a sign-in in the frame cannot land: the page it lands on
+  instead says that this browser does not keep this frame's sign-in, sets
+  no state, has no button and offers only **Open in a tab**. A failed redemption
+  without `signin=frame` (the shell's own handshake) is answered as
+  before: the redirect to `/site-signin`, or in a frame that sent none of
+  the site's cookies the no-cookie page, so a hosted Clax signs the
+  shell's frame in again without a click. Neither answer is one a frame
+  could not get already: with `signin=frame`, the page a framed
+  navigation of the live root without a session gets; without it, what a
+  framed navigation of any other path gets. No lookup by state hands out a code or
+  a session: a code reaches only a page of the site's own origin in the
+  browser that signed in, and redeems only beside the state cookie of the
+  frame that asked, so opening a `/site-signin` address that carries
+  someone else's state signs no other browser in.
 - A site is private until whoever administers its artifact (the page's
   maker, and on a local Clax the owner, by hand or in their browser) sends `PATCH
   /api/artifacts/<id> {"site_access": "world"}` (`"private"` closes it;
@@ -12769,9 +13052,9 @@ was made; and a run's end, sent until it is acknowledged.
   counting visits** or **Count visits**, which sends the change at once.
 - When the lockdown refuses a page something from another origin, the
   shell framing it is told. The bridge, the first script of every HTML
-  page a site serves, listens for `securitypolicyviolation` and, framed,
-  posts `{type: "clax:blocked", directive, origin}` to the shell after its
-  welcome: the `effectiveDirective` (one of `script-src`,
+  page a site serves, listens for `securitypolicyviolation` and, framed
+  by the shell, posts `{type: "clax:blocked", directive, origin}` to the
+  shell after its welcome: the `effectiveDirective` (one of `script-src`,
   `script-src-elem`, `style-src`, `style-src-elem`, `img-src`, `font-src`,
   `media-src`, `frame-src`, `child-src`, `worker-src`, `manifest-src`,
   `object-src`, `connect-src`, `form-action`, `default-src`) and the
@@ -12801,15 +13084,21 @@ was made; and a run's end, sent until it is acknowledged.
   load from other sites, and Clax blocked it.". Once the setting is
   `unrestricted`, the first says "This clax is now served without Clax's
   Content Security Policy. Reload to let it reach these sites." with
-  **Reload**, and the second goes. **Dismiss**
+  **Reload**, and the second goes. A frame of another clax that the
+  page's approved `frame.sites` does not hold is refused like any other
+  site and named by its site's origin; a clax that waits for approval is
+  listed in the panel as waiting (see "Approving capabilities"). **Dismiss**
   hides it until another document greets; nothing of it is kept. A page
   of a site open to the world visited outside the shell has no shell to
   tell: its viewer sees only what the browser's console says.
 - On a site open to the world, a request with no site session of a holder
   who may read it is a visitor's: the first navigation or `/_clax/api/`
   response without the visitor cookie sets it (`clax_visitor`, on `https`
-  `__Host-clax_visitor`; host-only, `HttpOnly`, `Path=/`, `SameSite=Lax`,
-  a year), as `private, no-store`; a file or an asset never sets it. It
+  `__Host-clax_visitor`; host-only, `HttpOnly`, `Path=/`, a year;
+  `SameSite=Lax`, or for a framed navigation, the shell's frame or another
+  site's that may frame it, `SameSite=None; Secure; Partitioned`, so a
+  framed site keeps one visitor in that partition), as `private,
+  no-store`; a file or an asset never sets it. It
   holds a secret the daemon minted and signed (any other value is
   replaced); the visitor's ID, `v_` and 22 hex characters, is a MAC of it
   and the artifact, so it is stable per browser and site, and no ID a page
@@ -12935,7 +13224,8 @@ was made; and a run's end, sent until it is acknowledged.
   answered. A frame whose browser keeps the site's cookies from it says
   so with `{"type": "clax:no-cookie"}`: the site posts it from the page
   it serves a framed navigation (or redemption) that sent none of its
-  cookies, in place of the sign-in redirect, and the bridge when the
+  cookies, in place of the sign-in redirect (the no-cookie page, or the
+  framed sign-in page above), and the bridge when the
   site's first `/_clax/api/whoami` answers 401 while
   `document.hasStorageAccess()` is false. The shell then asks that
   document for storage access (`{"type": "clax:storage-access"}`,
@@ -12959,7 +13249,10 @@ was made; and a run's end, sent until it is acknowledged.
   `Content-Security-Policy: sandbox`, so opening any of them as a top-level
   page cannot reach the API same-origin. Content on an artifact's own origin
   is framed only by the shell and the artifact's own pages
-  (`frame-ancestors`); the origin is the boundary. Supporting files and
+  (`frame-ancestors`), and its live root also by the claxen its active
+  `frame.share` names (or any site, for `"*"`), which then frame it as
+  another site, through their own approved `frame.sites`; the origin is
+  the boundary. Supporting files and
   blobs are sent with `X-Content-Type-Options: nosniff`.
 - The viewer routes (creating a thread, commenting, sending to the agent,
   resolving, reopening, deleting, `GET`/`PUT /api/viewers/me`, `GET`/`PUT

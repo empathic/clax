@@ -167,9 +167,15 @@ impl LiveSeats {
         self.lock().restore(kept);
     }
 
-    /// Connection `conn` leaves its seat on `aid`.
-    pub fn leave(&self, aid: &str, conn: &str) {
-        self.lock().leave(aid, conn);
+    /// Whether connection `conn` holds a seat on `aid` now. Does not
+    /// sweep.
+    pub fn holds(&self, aid: &str, conn: &str) -> bool {
+        self.lock().holds(aid, conn)
+    }
+
+    /// Connection `conn` leaves its seat on `aid`; whether it held one.
+    pub fn leave(&self, aid: &str, conn: &str) -> bool {
+        self.lock().leave(aid, conn)
     }
 
     /// Connection `conn` dropped and may come back ([`Seats::park`]).

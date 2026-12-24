@@ -7,6 +7,7 @@
 import type { Frame, Page } from "@playwright/test";
 import { hostChannel, initHost } from "./app-host";
 import { test, expect, type Daemon, CONTRACT, api, approve, contentFrame } from "./fixtures";
+import { walkthroughShot } from "./walkthrough";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -76,4 +77,18 @@ test("app view: a long host list is shown whole, scrolling, with the buttons in 
   expect(await answer).toBe("upstream_error");
   const g = await api(d.base, d.token, `/api/artifacts/${id}/net-grants`) as { granted: boolean; grants: unknown[] };
   expect([g.granted, g.grants.length]).toEqual([true, 32]);
+});
+
+test("app view: a declared \"*\" is asked for as any site and granted as one entry", async ({ page }) => {
+  const { id, frame } = await openApp(page, "Feed reader", ["*"]);
+  const answer = go(frame);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Let “Feed reader” use the internet?");
+  await expect(dialog).toContainText("will send requests to any site on the internet");
+  await walkthroughShot(page, "net-any-site-prompt", { clip: dialog });
+  await dialog.getByRole("button", { name: "Allow", exact: true }).click();
+  // The page's host is declared by no name; the wildcard lets the fetch go to the daemon.
+  expect(await answer).toBe("upstream_error");
+  const g = await api(d.base, d.token, `/api/artifacts/${id}/net-grants`) as { granted: boolean; grants: { host: string }[] };
+  expect([g.granted, g.grants.map(x => x.host)]).toEqual([true, ["*"]]);
 });

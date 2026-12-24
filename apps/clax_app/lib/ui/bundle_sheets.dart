@@ -57,7 +57,7 @@ List<String> capabilityWords(Map<String, Object?> caps) => [
     switch (key) {
       'db' => 'keep its own data',
       'sample' => 'use Claude (on your API key)',
-      'net' => 'use the internet: ${_hosts(value).join(', ')}',
+      'net' => 'use the internet: ${netHostWords(_hosts(value))}',
       'shell' => 'point at Clax’s own buttons',
       _ => deviceCapWords[key] ?? 'use “$key”',
     },
@@ -70,8 +70,14 @@ List<String> addedCapabilityWords(CapabilityDelta delta) => [
     for (final c in delta.capabilities)
       if (c != 'net') c: const <String, Object?>{},
   }),
-  if (delta.hosts.isNotEmpty) 'use the internet: ${delta.hosts.join(', ')}',
+  if (delta.hosts.isNotEmpty)
+    'use the internet: ${netHostWords(delta.hosts)}',
 ];
+
+/// A `net` declaration's [hosts] as a person reads them: each by name, and
+/// `any site` for `*`, the entry that stands for every host.
+String netHostWords(Iterable<String> hosts) =>
+    hosts.map((h) => h == '*' ? 'any site' : h).join(', ');
 
 List<String> _hosts(Object? net) => switch (net) {
   {'hosts': final List<Object?> hosts} => [

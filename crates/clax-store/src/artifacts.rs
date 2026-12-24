@@ -31,7 +31,8 @@ pub struct MetaPatch {
     pub pinned: Option<bool>,
     /// A full-set capabilities declaration that replaces the stored one.
     pub capabilities: Option<serde_json::Value>,
-    /// Who sets the text fields (spec §8.2); `None`: the owner.
+    /// Who sets the text fields (spec §8.2): required when the patch sets
+    /// one (`author_required` otherwise), never taken for the owner.
     pub by: Option<Author>,
     /// A page sets them: its page's authors are added.
     pub via_page: bool,
@@ -332,9 +333,9 @@ impl Store {
     /// Overwrites each field that is `Some` in `patch` (a `capabilities` value
     /// replaces the whole declaration; `{}` clears it) and leaves the others
     /// untouched; any other field therefore cannot be cleared through this
-    /// call. The caller validates `capabilities`; this call refuses a read
-    /// declaration naming the artifact itself
-    /// ([`ReadDecl::from_capabilities`](clax_core::db::ReadDecl::from_capabilities)). Does not
+    /// call. The caller validates `capabilities`; this call refuses a
+    /// `db.read`, `db.share.read` or `frame` list naming the artifact itself
+    /// ([`check_for`](clax_core::capabilities::check_for)). Does not
     /// bump `updated_at` (metadata edits are not new content). Recorded,
     /// in the same transaction, as `artifact.update` under `ctx`, naming in
     /// `fields` each field the patch sets, even to the value it had (an
@@ -346,7 +347,8 @@ impl Store {
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist or is deleted;
-    /// `invalid_capabilities` when `db.read` or `db.share.read` names it.
+    /// `invalid_capabilities` when `db.read`, `db.share.read`,
+    /// `frame.sites` or `frame.share` names it.
     pub fn update_meta(
         &self,
         ctx: &AuditCtx,
@@ -354,7 +356,7 @@ impl Store {
         patch: MetaPatch,
     ) -> Result<Artifact> {
         if let Some(caps) = &patch.capabilities {
-            clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
+            clax_core::capabilities::check_for(caps, id.as_str())?;
         }
         self.with_tx(|tx| {
             let Some(before) = tx
@@ -387,7 +389,16 @@ impl Store {
                 ])
                 .filter_map(|(f, g)| g.then_some(f))
                 .collect();
-            let mut by = tokens([patch.by.clone().unwrap_or(Author::Owner)]);
+            let mut by = match (&patch.by, set.is_empty()) {
+                (Some(a), _) => tokens([a.clone()]),
+                (None, true) => Vec::new(),
+                (None, false) => {
+                    return Err(CoreError::invalid(
+                        "author_required",
+                        "a change of an artifact's text names no author: every write names the person it is for",
+                    ));
+                }
+            };
             if patch.via_page {
                 for t in page_authors_in(tx, id.as_str())? {
                     if !by.contains(&t) {
@@ -1197,8 +1208,8 @@ pub(crate) fn page_authors_in(c: &rusqlite::Connection, aid: &str) -> Result<Vec
 }
 
 /// The authorship of version `expected + 1` of `aid`, published by `p`
-/// from `session_id` with `files`, and the authors of what it writes: its
-/// publisher (`p.person`, else the session's person) and, for a page's
+/// with `files`, and the authors of what it writes: its
+/// publisher (`p.author`, which every publish names) and, for a page's
 /// publish, every author of the previous version's files (the page that
 /// published it). A file `p` writes has those authors; a file carried
 /// forward keeps the previous version's authors of it. `files` is `None`
@@ -1208,20 +1219,13 @@ fn version_authors(
     aid: &str,
     expected: u32,
     p: &ValidatedPublish,
-    session_id: Option<&str>,
     files: &BTreeMap<String, FileMeta>,
 ) -> Result<(VersionAuthors, Vec<String>)> {
-    let person: Option<String> = match &p.person {
-        Some(person) => Some(person.clone()),
-        None => tx
-            .query_row(
-                "SELECT person FROM sessions WHERE id = ?1",
-                params![session_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten(),
-    };
+    let person: Option<String> = Some(
+        clax_core::attribution::required(p.author.as_ref(), "a publish")?
+            .token()
+            .to_string(),
+    );
     let prev = if expected == 0 {
         None
     } else {
@@ -1492,13 +1496,8 @@ impl Store {
                 format!("{tid} is not a thread of the new artifact"),
             ));
         }
-        let creator = match &p.person {
-            Some(person) => Some(person.clone()),
-            None => match session_id {
-                Some(sid) => self.get_session(sid)?.and_then(|s| s.person),
-                None => None,
-            },
-        };
+        let author = clax_core::attribution::required(p.author.as_ref(), "a new artifact")?;
+        let creator = author.person().map(str::to_string);
         if capped {
             self.check_quota(creator.as_deref())?;
         }
@@ -1519,8 +1518,8 @@ impl Store {
                 "INSERT INTO artifacts (id, title, description, icon, created_at, updated_at, current_version,
                     pinned, capabilities_json, contract_version, owner_session_id, person, untitled)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0, 0, ?6, ?7, ?8,
-                         COALESCE(?9, (SELECT person FROM sessions WHERE id = ?8)), ?10)",
-                params![id.as_str(), title, p.description, p.icon, now, caps.to_string(), contract, session_id, p.person, untitled],
+                         ?9, ?10)",
+                params![id.as_str(), title, p.description, p.icon, now, caps.to_string(), contract, session_id, author.token(), untitled],
             )?;
             Ok(())
         })?;
@@ -1674,7 +1673,8 @@ impl Store {
     /// and the capabilities become the declaration version `n` was
     /// published under ([`Store::version_capabilities`]; the current one
     /// stays when `n`'s is not known), and documents are not touched. `session_id` is recorded
-    /// on the new version, and the version as `version.publish` under `ctx`
+    /// on the new version, `author` as its publisher, and the version as
+    /// `version.publish` under `ctx`
     /// with `restored_from: n`; its `carried` names only the files (other
     /// than `index.html`) whose bytes equal the previous version's.
     ///
@@ -1688,8 +1688,9 @@ impl Store {
         n: u32,
         if_version: u32,
         session_id: Option<&str>,
+        author: clax_core::attribution::Attribution,
     ) -> Result<(Artifact, Version)> {
-        self.block_on(self.restore_version_async(ctx, id, n, if_version, session_id))
+        self.block_on(self.restore_version_async(ctx, id, n, if_version, session_id, author))
     }
 
     /// The capability declaration version `n` of `id` was published under,
@@ -1724,6 +1725,7 @@ impl Store {
         n: u32,
         if_version: u32,
         session_id: Option<&str>,
+        author: clax_core::attribution::Attribution,
     ) -> Result<(Artifact, Version)> {
         self.restore_version_declaring_async(
             ctx,
@@ -1731,6 +1733,7 @@ impl Store {
             n,
             if_version,
             session_id,
+            author,
             RestoreDeclaration::default(),
         )
         .await
@@ -1750,6 +1753,7 @@ impl Store {
         n: u32,
         if_version: u32,
         session_id: Option<&str>,
+        author: clax_core::attribution::Attribution,
         declaration: RestoreDeclaration,
     ) -> Result<(Artifact, Version)> {
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
@@ -1824,7 +1828,7 @@ impl Store {
             note_truncated: false,
             addresses: Vec::new(),
             working_threads: Vec::new(),
-            person: None,
+            author: Some(author),
             by_page: false,
             hidden: Vec::new(),
             step: None,
@@ -2123,8 +2127,8 @@ impl Store {
     ) -> Result<(Artifact, Version, T)> {
         if let Some(caps) = &p.capabilities {
             // The publish check has no artifact ID; a declaration may not
-            // read or share with its own artifact.
-            clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
+            // read, share with or frame its own artifact.
+            clax_core::capabilities::check_for(caps, id.as_str())?;
         }
         // The previous version's `clax.json`, which a version that sends
         // none carries forward with its root.
@@ -2258,14 +2262,8 @@ impl Store {
             // before the commit exists (an adopted commit's were revoked
             // before it was recorded; a new artifact has none): refused
             // when one cannot be.
-            let person = match &p.person {
-                Some(person) => Some(person.clone()),
-                None => match session_id {
-                    Some(sid) => self.get_session(sid)?.and_then(|s| s.person),
-                    None => None,
-                },
-            };
-            self.revoke_blind_tokens(id, &[Author::of_token(person.as_deref())])
+            let author = clax_core::attribution::required(p.author.as_ref(), "a publish")?;
+            self.revoke_blind_tokens(id, &[Author::of_token(Some(author.token()))])
                 .await
                 .map_err(|e| {
                     CoreError::invalid(
@@ -2321,7 +2319,7 @@ impl Store {
             // previous version's publisher, fixed now; and each file's
             // authors (spec §5.1, M11).
             let (authors, written) =
-                version_authors(tx, id.as_str(), expected, p, session_id, &files)?;
+                version_authors(tx, id.as_str(), expected, p, &files)?;
             tx.execute(
                 "INSERT INTO versions (artifact_id, n, label, created_at, session_id, files_json, note,
                     content_sha256, person, by_page, file_authors_json, capabilities_json)
@@ -2537,12 +2535,13 @@ impl Store {
     }
 
     /// Who publishes `p` from `session_id`, for the content store: the
-    /// person [`version_authors`] records (`p.person`, else the session's,
-    /// else the owner's public ID) with their display name, the session's
+    /// author [`version_authors`] records (`p.author`; the owner's public
+    /// ID for the owner) with their display name, the session's
     /// agent name (its name, else its harness), the note, and the step mark
     /// `p.step`.
     fn version_meta(&self, p: &ValidatedPublish, session_id: Option<&str>) -> Result<VersionMeta> {
-        let meta = self.publisher_meta(p.person.as_deref(), session_id, p.note.as_deref())?;
+        let author = clax_core::attribution::required(p.author.as_ref(), "a publish")?;
+        let meta = self.publisher_meta(Some(author.token()), session_id, p.note.as_deref())?;
         Ok(VersionMeta {
             step: p.step.clone(),
             ..meta
@@ -2751,7 +2750,9 @@ mod tests {
                     "files": {"index.html": {"content": "<p>tide</p>", "encoding": "utf8"}}
                 }))
                 .unwrap();
-            clax_core::publish::validate(req).unwrap()
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner)
         };
         for on in [false, true] {
             let (a, v) = store
@@ -2761,6 +2762,90 @@ mod tests {
             let id = clax_core::ArtifactId::parse(&a.id).unwrap();
             assert_eq!(store.comments_on(&id).unwrap(), on, "{on}");
         }
+    }
+
+    /// docs/contract.md "Attribution": a write with no author is refused,
+    /// a new one stores its author explicitly (`*owner` for the owner),
+    /// and a row from before authors were required reads as unknown,
+    /// never as the owner.
+    #[test]
+    fn every_write_names_its_author_and_a_row_without_one_reads_unknown() {
+        use clax_core::CoreError;
+        use clax_core::attribution::Attribution;
+        let (_d, store) = store();
+        let page = |v: serde_json::Value| {
+            clax_core::publish::validate(serde_json::from_value(v).unwrap()).unwrap()
+        };
+        let code =
+            |r: clax_core::Result<(clax_core::model::Artifact, clax_core::model::Version)>| match r
+            {
+                Err(CoreError::Invalid { code, .. }) => code,
+                other => panic!("{other:?}"),
+            };
+        let first = serde_json::json!({"title": "T",
+            "files": {"index.html": {"content": "<p>1</p>", "encoding": "utf8"}}});
+        // No author: refused, whether a create or a publish.
+        assert_eq!(
+            code(store.create_artifact(DAEMON, page(first.clone()), None)),
+            "author_required"
+        );
+        let (a, v) = store
+            .create_artifact(DAEMON, page(first).by(Attribution::Owner), None)
+            .unwrap();
+        let id = clax_core::ArtifactId::parse(&a.id).unwrap();
+        let next = serde_json::json!({"if_version": 1,
+            "files": {"index.html": {"content": "<p>2</p>", "encoding": "utf8"}}});
+        assert_eq!(
+            code(store.publish_version(DAEMON, &id, page(next.clone()), None)),
+            "author_required"
+        );
+        // The owner's write names the owner, explicitly.
+        assert_eq!(a.authors.creator.as_deref(), Some("*owner"));
+        assert_eq!(v.authors.person.as_deref(), Some("*owner"));
+        assert!(store.author_card(Some("*owner")).unwrap().known);
+        // A person's is theirs.
+        let (_, v2) = store
+            .publish_version(
+                DAEMON,
+                &id,
+                page(next).by(Attribution::Person("u_sam".into())),
+                None,
+            )
+            .unwrap();
+        assert_eq!(v2.authors.person.as_deref(), Some("u_sam"));
+        // A text change with no author is refused too.
+        let patch = MetaPatch {
+            title: Some("New".into()),
+            ..MetaPatch::default()
+        };
+        assert!(matches!(
+            store.update_meta(DAEMON, &id, patch),
+            Err(CoreError::Invalid {
+                code: "author_required",
+                ..
+            })
+        ));
+        // A row from before authors were required: unknown, never the
+        // owner, while the owner still administers it.
+        store
+            .with_tx(|tx| {
+                tx.execute(
+                    "UPDATE artifacts SET person = NULL WHERE id = ?1",
+                    [id.as_str()],
+                )?;
+                tx.execute(
+                    "UPDATE versions SET person = NULL WHERE artifact_id = ?1 AND n = 1",
+                    [id.as_str()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let legacy = store.get_version(&id, 1).unwrap().unwrap();
+        let card = store.author_card(legacy.authors.person.as_deref()).unwrap();
+        assert!(!card.known);
+        assert_eq!(card.name, "Unknown");
+        assert_eq!(card, crate::app_bundles::PersonCard::unknown());
+        assert!(store.artifact_created_by(id.as_str(), None).unwrap());
     }
 
     #[test]
@@ -2979,6 +3064,7 @@ mod tests {
                 &id,
                 MetaPatch {
                     description: Some("d".into()),
+                    by: Some(clax_core::visibility::Author::Owner),
                     ..Default::default()
                 },
             )
@@ -3059,6 +3145,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
     }
 
     fn declaring(
@@ -3175,7 +3262,8 @@ mod tests {
             )]),
             ..Default::default()
         })
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         store.publish_version(DAEMON, &id, caps, None).unwrap();
         assert_eq!(root_of(&store, &id, 3).as_deref(), Some("clax@1.0"));
         let written =
@@ -3233,7 +3321,16 @@ mod tests {
         assert_eq!(root_of(&store, &id, 3).as_deref(), Some("clax@1.0"));
         // A restore re-serves version 1 as it was: legacy, and the stored
         // root reads legacy after it.
-        let (a, v) = store.restore_version(DAEMON, &id, 1, 3, None).unwrap();
+        let (a, v) = store
+            .restore_version(
+                DAEMON,
+                &id,
+                1,
+                3,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(v.n, 4);
         assert_eq!(a.contract_version, clax_core::model::LEGACY_CONTRACT);
         assert_eq!(root_of(&store, &id, 4), None);
@@ -3248,7 +3345,16 @@ mod tests {
             .unwrap();
         assert_eq!(root_of(&store, &id, 5).as_deref(), Some("claude@0.3"));
         // A rooted version restores under its root.
-        let (a, v) = store.restore_version(DAEMON, &id, 3, 5, None).unwrap();
+        let (a, v) = store
+            .restore_version(
+                DAEMON,
+                &id,
+                3,
+                5,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(v.n, 6);
         assert_eq!(a.contract_version, "clax@1.0");
         assert_eq!(root_of(&store, &id, 6).as_deref(), Some("clax@1.0"));
@@ -3305,6 +3411,7 @@ mod tests {
                 1,
                 3,
                 Some(app.as_str()),
+                clax_core::attribution::Attribution::Owner,
                 declared,
             ))
             .unwrap();
@@ -3388,6 +3495,7 @@ mod tests {
                 &id,
                 MetaPatch {
                     capabilities: Some(patch.clone()),
+                    by: Some(clax_core::visibility::Author::Owner),
                     ..Default::default()
                 },
             )
@@ -3417,7 +3525,16 @@ mod tests {
                 None,
             )
             .unwrap();
-        let (now, v) = store.restore_version(DAEMON, &id, 1, 2, None).unwrap();
+        let (now, v) = store
+            .restore_version(
+                DAEMON,
+                &id,
+                1,
+                2,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(v.n, 3);
         assert_eq!(now.capabilities, v1);
         assert_eq!(store.version_capabilities(&a.id, 3).unwrap(), v1);
@@ -3431,11 +3548,26 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let (now, _) = store.restore_version(DAEMON, &id, 2, 3, None).unwrap();
+        let (now, _) = store
+            .restore_version(
+                DAEMON,
+                &id,
+                2,
+                3,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(now.capabilities, v1);
         // A fork's version 1 takes the forked version's declaration.
         let (fork, _) = store
-            .fork_artifact(DAEMON, &id, Some(1), None, None)
+            .fork_artifact(
+                DAEMON,
+                &id,
+                Some(1),
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
             .unwrap();
         assert_eq!(fork.capabilities, v1);
         assert_eq!(store.version_capabilities(&fork.id, 1).unwrap(), v1);
@@ -3519,6 +3651,7 @@ mod tests {
                 &id,
                 MetaPatch {
                     title: Some("Own".into()),
+                    by: Some(clax_core::visibility::Author::Owner),
                     ..Default::default()
                 },
             )
@@ -3539,6 +3672,7 @@ mod tests {
                 MetaPatch {
                     title: Some("Ignored".into()),
                     untitled: true,
+                    by: Some(clax_core::visibility::Author::Owner),
                     ..Default::default()
                 },
             )
@@ -3824,7 +3958,7 @@ mod tests {
             note_truncated: false,
             addresses: Vec::new(),
             working_threads: Vec::new(),
-            person: None,
+            author: Some(clax_core::attribution::Attribution::Owner),
             by_page: false,
             hidden: Vec::new(),
             step: None,
@@ -3862,7 +3996,16 @@ mod tests {
         let (_d, store) = store();
         let id = two_versions(&store);
         let seq = store.events_after(0, 100).unwrap().last().unwrap().seq;
-        let (_, v) = store.restore_version(DAEMON, &id, 1, 2, None).unwrap();
+        let (_, v) = store
+            .restore_version(
+                DAEMON,
+                &id,
+                1,
+                2,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(v.n, 3);
         let rows = store.events_after(seq, 100).unwrap();
         assert_eq!(rows.len(), 1, "{rows:?}");
@@ -3908,12 +4051,27 @@ mod tests {
                 None,
             )
             .unwrap();
-        let (_, v3) = store.restore_version(DAEMON, &id, 1, 2, None).unwrap();
+        let (_, v3) = store
+            .restore_version(
+                DAEMON,
+                &id,
+                1,
+                2,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(v3.n, 3);
         let (bytes, _) = store.read_file(&id, 3, "icon.svg").unwrap().unwrap();
         assert_eq!(bytes, old.as_bytes());
         let (fork, _) = store
-            .fork_artifact(DAEMON, &id, Some(1), None, None)
+            .fork_artifact(
+                DAEMON,
+                &id,
+                Some(1),
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
             .unwrap();
         let fork = clax_core::ArtifactId::parse(&fork.id).unwrap();
         let (bytes, _) = store.read_file(&fork, 1, "icon.svg").unwrap().unwrap();
@@ -3934,7 +4092,16 @@ mod tests {
     fn a_publish_after_a_restore_carries_the_restored_files() {
         let (_d, store) = store();
         let id = two_versions(&store);
-        store.restore_version(DAEMON, &id, 1, 2, None).unwrap();
+        store
+            .restore_version(
+                DAEMON,
+                &id,
+                1,
+                2,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         let (_, v4) = store
             .publish_version(
                 DAEMON,
@@ -4311,7 +4478,15 @@ mod tests {
             store.read_file(&id, 1, "index.html").unwrap().unwrap().0,
             b"v1"
         );
-        let asset = store.add_asset(DAEMON, &id, "image/png", b"png").unwrap();
+        let asset = store
+            .add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                b"png",
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         assert_eq!(store.read_asset(&id, &asset.id).unwrap().unwrap().1, b"png");
         assert_eq!(content.versions(), [(a.id.clone(), 1), (a.id.clone(), 2)]);
         assert_eq!(content.asset_count(), 1);
@@ -4409,7 +4584,9 @@ mod tests {
             .upsert_viewer(&clax_core::new_ulid(), Some("Rae"))
             .unwrap();
         let mut p = publish(&[("index.html", Some("v3"))], Some(2));
-        p.person = Some(rae.public_id.clone());
+        p.author = Some(clax_core::attribution::Attribution::Person(
+            rae.public_id.clone(),
+        ));
         store.publish_version(DAEMON, &id, p, None).unwrap();
         assert_eq!(
             *content.metas.lock().unwrap(),
@@ -4447,7 +4624,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         clax_core::ArtifactId::parse(&store.create_artifact(DAEMON, p, None).unwrap().0.id).unwrap()
     }
 

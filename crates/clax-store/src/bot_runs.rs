@@ -5180,6 +5180,7 @@ mod tests {
             author_name: "ClaxBot".into(),
             author_public_id: None,
             via_session_id: None,
+            agent_for: Some(clax_core::attribution::Attribution::Owner),
             body: "Done.".into(),
             via_page: false,
         };
@@ -5235,7 +5236,9 @@ mod tests {
                     "files": {"index.html": {"content": "<p>soon</p>", "encoding": "utf8"}}
                 }))
                 .unwrap();
-            clax_core::publish::validate(req).unwrap()
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner)
         };
         let count = |st: &Store| {
             st.list_artifacts()

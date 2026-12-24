@@ -11,11 +11,12 @@
  * (`/_clax/api/…`, caps/origin.ts), framed or top-level, as does the
  * page-view report a tag with `data-count="1"` asks for (`count.ts`, one per
  * load, on a hosted Clax); the others are the
- * framing shell's, and unframed they resolve `null`. Calls to the shell and
+ * framing shell's, and without one (top-level, or framed by any page but
+ * the shell's, `shellFramed` in channel.ts) they resolve `null`. Calls to the shell and
  * its answers travel as `clax:use`/`call`/`event` messages (see `protocol.ts`),
  * queued until the shell's welcome; a change of what the shell grants while
  * the page is open (an approval, a withdrawal) arrives as `clax:available`
- * and reaches the page as `onAvailable`, with no reload. When framed, it greets the shell with `clax:hello`
+ * and reaches the page as `onAvailable`, with no reload. Framed by the shell, it greets the shell with `clax:hello`
  * (target "*"; artifact, version, and the page's published file, no page
  * content), then takes orders only from `window.parent` at
  * an origin in `shellOrigins` of its tag's `data-origin` (the daemon's
@@ -82,7 +83,7 @@
 import { loadParts } from "clax-bridge-parts";
 import { now } from "../../shell/src/clock";
 import type { Resolved } from "./anchor";
-import { acceptFromShell, forwardedKey, pageShortcut, shellOrigins } from "./channel";
+import { acceptFromShell, forwardedKey, pageShortcut, shellFramed, shellOrigins } from "./channel";
 import { type Blocked, BlockedLog, lockdownRefusal } from "./blocked";
 import { commentsContext } from "./comments-context";
 import { type CountWorld, count } from "./count";
@@ -122,10 +123,19 @@ type PartName = keyof Parts;
   // (a copy the page carried in, or a second injection) stands down.
   const script = document.currentScript as HTMLScriptElement | null;
   if (!isFirstBridge(script)) return;
+  // The tag names the shell's origin (`data-origin`): the page's own URL,
+  // on its site, does not. The shell's window is the parent as it is when
+  // the bridge loads: a page script that later replaces `window.parent` can
+  // neither read nor alter what the bridge posts, nor pose as the shell.
+  // Framed by anything but the shell (another site's page the artifact lets
+  // frame it, or its own), the bridge behaves exactly as it does top-level.
+  const origins = shellOrigins(script?.dataset.origin);
+  const shellWin = window.parent;
+  const framed = shellFramed(window, shellWin, location.ancestorOrigins, origins);
   // In the app's migration view the page runs none of its own markup: the
   // bridge, its first script, turns the rest of the document into hidden
   // text before the parser reaches any of it, so only the migration writes.
-  const migrateFrame = window.parent !== window && window.name === MIGRATE_FRAME;
+  const migrateFrame = framed && window.name === MIGRATE_FRAME;
   if (migrateFrame && document.readyState === "loading") document.write("<plaintext hidden>");
   const meta = readMeta(script);
   (window as any).__clax = meta;
@@ -142,11 +152,6 @@ type PartName = keyof Parts;
   // which a test build lets the browser tests advance.)
   const clock: Clock = { now, setTimeout: setTimeout.bind(window), clearTimeout: clearTimeout.bind(window) as (t: unknown) => void };
 
-  // The shell's window as it is when the bridge loads: a page script that
-  // later replaces `window.parent` can neither read nor alter what the
-  // bridge posts, nor pose as the shell.
-  const shellWin = window.parent;
-  const framed = shellWin !== window;
   // In a frame the shell named for inspection, the page's errors from its
   // first script on (`inspect.ts`); the observer the settle wait uses, as it
   // is now.
@@ -237,11 +242,8 @@ type PartName = keyof Parts;
     fetch: fetch.bind(window), clock,
   });
 
-  if (!framed) return; // opened directly: there is no shell
+  if (!framed) return; // opened directly, or framed by another page: there is no shell
 
-  // The tag names the shell's origin (`data-origin`): the page's own URL,
-  // on its site, does not.
-  const origins = shellOrigins(script?.dataset.origin);
   const box = (t: Element | Range): Box => { const r = t.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
 
   /** Where a resolved anchor is now: an area's rectangle projected onto its

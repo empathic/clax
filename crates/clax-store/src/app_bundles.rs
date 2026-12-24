@@ -174,7 +174,7 @@ fn check_bundle(
 
 impl Store {
     /// Stores `bytes` as the bundle version `version` of `aid` carries,
-    /// published by `person` (a public ID; `None` for the owner), with
+    /// published by `author` (always explicit), with
     /// lineage `lineage`, release counter `bundle_version`, and holding the
     /// files whose hash is `content_sha256`. The bytes go to the content
     /// store, under the artifact's content lock, before the row, and are
@@ -210,7 +210,7 @@ impl Store {
         bundle_version: u64,
         content_sha256: &str,
         bytes: &[u8],
-        person: Option<&str>,
+        author: &clax_core::attribution::Attribution,
     ) -> Result<AppBundle> {
         if bytes.len() as u64 > MAX_BUNDLE_BYTES {
             return Err(CoreError::invalid(
@@ -256,7 +256,7 @@ impl Store {
                 content_sha256: content_sha256.to_string(),
                 sha256: sha256.clone(),
                 size: bytes.len() as u64,
-                person: person.map(str::to_string),
+                person: Some(author.token().to_string()),
                 created_at: self.now(),
             };
             tx.execute(
@@ -317,7 +317,7 @@ impl Store {
         bundle_version: u64,
         content_sha256: &str,
         bytes: &[u8],
-        person: Option<&str>,
+        author: &clax_core::attribution::Attribution,
     ) -> Result<AppBundle> {
         self.block_on(self.put_app_bundle_async(
             ctx,
@@ -327,7 +327,7 @@ impl Store {
             bundle_version,
             content_sha256,
             bytes,
-            person,
+            author,
         ))
     }
 
@@ -455,8 +455,23 @@ impl Store {
                 name,
                 login,
                 public_id,
+                known: true,
             })
         })
+    }
+
+    /// How an app's page names the author a stored person column holds
+    /// (docs/contract.md "Attribution"): `*owner` the owner's card, a
+    /// public ID that person's, and NULL (a row from before authors were
+    /// required) [`PersonCard::unknown`], never the owner's.
+    pub fn author_card(&self, column: Option<&str>) -> Result<PersonCard> {
+        use clax_core::attribution::Shown;
+        match Shown::of_column(column) {
+            Shown::Unknown => Ok(PersonCard::unknown()),
+            Shown::Owner => self.person_card(None),
+            Shown::Person(p) if p.starts_with('*') => Ok(PersonCard::unknown()),
+            Shown::Person(p) => self.person_card(Some(&p)),
+        }
     }
 
     /// The live artifacts carrying at least one bundle that `person` (a
@@ -472,7 +487,7 @@ impl Store {
                 "(SELECT MAX(b.bundle_version) FROM app_bundles b WHERE b.artifact_id = a.id)";
             let mut made = c.prepare(&format!(
                 "SELECT a.id, a.title, a.current_version, {latest} FROM artifacts a
-                  WHERE a.person IS ?1 AND a.deleted_at IS NULL
+                  WHERE (a.person IS ?1 OR (?1 IS NULL AND a.person = '*owner')) AND a.deleted_at IS NULL
                     AND EXISTS (SELECT 1 FROM app_bundles b WHERE b.artifact_id = a.id)
                   ORDER BY lower(a.title), a.id"
             ))?;
@@ -531,6 +546,23 @@ pub struct PersonCard {
     /// The person's public ID: what tells them apart from another person
     /// with the same name; `None` for an owner with no viewer.
     pub public_id: Option<String>,
+    /// Whether the author is recorded: `false` for a row from before
+    /// authors were required, named "Unknown" ([`PersonCard::unknown`]).
+    pub known: bool,
+}
+
+impl PersonCard {
+    /// The card of an author never recorded: "Unknown", no login or
+    /// public ID, `known` false.
+    #[must_use]
+    pub fn unknown() -> PersonCard {
+        PersonCard {
+            name: "Unknown".to_string(),
+            login: None,
+            public_id: None,
+            known: false,
+        }
+    }
 }
 
 /// One app of a person's apps library ([`Store::apps_of`]).
@@ -574,7 +606,16 @@ mod tests {
         })
         .unwrap();
         let err = st
-            .put_app_bundle(DAEMON, &a, 1, "lin", 1, &c, b"sixsix", None)
+            .put_app_bundle(
+                DAEMON,
+                &a,
+                1,
+                "lin",
+                1,
+                &c,
+                b"sixsix",
+                &clax_core::attribution::Attribution::Owner,
+            )
             .unwrap_err();
         assert!(
             matches!(&err, CoreError::Invalid { code, .. } if *code == "bundle_too_large"),
@@ -582,7 +623,16 @@ mod tests {
         );
         assert!(st.app_bundle(&a, 1).unwrap().is_none());
         let b = st
-            .put_app_bundle(DAEMON, &a, 1, "lin", 1, &c, b"five5", None)
+            .put_app_bundle(
+                DAEMON,
+                &a,
+                1,
+                "lin",
+                1,
+                &c,
+                b"five5",
+                &clax_core::attribution::Attribution::Owner,
+            )
             .unwrap();
         assert_eq!(b.size, 5);
     }

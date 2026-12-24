@@ -497,8 +497,10 @@ mod tests {
             v["contract"] = json!("clax@1.0");
         }
         let req: PublishRequest = serde_json::from_value(v).unwrap();
-        let mut p = validate(req).unwrap();
-        p.person = person.map(str::to_string);
+        let mut p = validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
+        p.author = Some(clax_core::attribution::Attribution::of_person(person));
         p.by_page = by_page;
         p
     }
@@ -659,6 +661,7 @@ mod tests {
                     author_name: "Mia".into(),
                     author_public_id: Some(w.mia.clone()),
                     via_session_id: None,
+                    agent_for: None,
                     body: "later".into(),
                     via_page: false,
                 },
@@ -730,6 +733,7 @@ mod tests {
                     author_name: "Lan".into(),
                     author_public_id: Some(w.lan.clone()),
                     via_session_id: None,
+                    agent_for: None,
                     body: "via the page".into(),
                     via_page: true,
                 },
@@ -991,6 +995,7 @@ mod tests {
                 author_name: "Alex".into(),
                 author_public_id: Some(w.owner.clone()),
                 via_session_id: None,
+                agent_for: None,
                 body: "not yet".into(),
                 via_page: false,
             },
@@ -1110,8 +1115,15 @@ mod tests {
             vec![Author::Owner, Author::Unconnected]
         );
         let asset =
-            w.st.add_asset_by(DAEMON, &aid, "text/plain", b"x", Some(&w.mia), false)
-                .unwrap();
+            w.st.add_asset_by(
+                DAEMON,
+                &aid,
+                "text/plain",
+                b"x",
+                &clax_core::attribution::Attribution::of_token(&w.mia),
+                false,
+            )
+            .unwrap();
         assert_eq!(authors_of_asset(&asset), vec![p(&w.mia)]);
         let listed = w.st.list_assets(&aid).unwrap();
         assert_eq!(authors_of_asset(&listed[0]), vec![p(&w.mia)]);
@@ -1138,6 +1150,7 @@ mod tests {
                     author_name: "claude".into(),
                     author_public_id: None,
                     via_session_id: Some(s.id),
+                    agent_for: None,
                     body: "on it".into(),
                     via_page: false,
                 },
@@ -1919,8 +1932,15 @@ mod tests {
         let loaded = w.st.get_thread(&t.id).unwrap().unwrap();
         assert_eq!(authors_of_comment(&loaded.comments[0]), c, "as stored");
         let asset =
-            w.st.add_asset_by(DAEMON, &aid, "text/plain", b"MIA", None, true)
-                .unwrap();
+            w.st.add_asset_by(
+                DAEMON,
+                &aid,
+                "text/plain",
+                b"MIA",
+                &clax_core::attribution::Attribution::Owner,
+                true,
+            )
+            .unwrap();
         let listed = w.st.list_assets(&aid).unwrap();
         assert_eq!(authors_of_asset(&listed[0]), authors_of_asset(&asset));
         let owner = w.reader(&Reader::Owner);
@@ -2001,7 +2021,7 @@ mod tests {
             Some(&w.sam),
             false,
         );
-        req.person = Some(w.sam.clone());
+        req.author = Some(clax_core::attribution::Attribution::Person(w.sam.clone()));
         w.st.publish_version(DAEMON, &aid, req, None).unwrap();
         w.publish_next(&aid, None, false, &[("index.html", "<p>o3</p>")]);
         assert_eq!(authors_of_artifact_field(&a(), "title"), vec![p(&w.sam)]);
@@ -2050,6 +2070,7 @@ mod tests {
             &aid,
             crate::MetaPatch {
                 title: Some("Mine".into()),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..Default::default()
             },
         )
@@ -2065,6 +2086,7 @@ mod tests {
             crate::MetaPatch {
                 description: Some("D".into()),
                 via_page: true,
+                by: Some(clax_core::visibility::Author::Owner),
                 ..Default::default()
             },
         )

@@ -1735,7 +1735,9 @@ mod tests {
         .unwrap();
         let req = serde_json::json!({"contract": "clax@1.0", "title": "Linked",
             "files": {"index.html": {"content": "<p>one</p>", "encoding": "utf8"}}});
-        let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
+        let p = clax_core::publish::validate(serde_json::from_value(req).unwrap())
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
         let a = st.create_artifact(&AuditCtx::DAEMON, p, None).unwrap();
         let owner = st.owner_viewer(false).unwrap().public_id;
         W {
@@ -1943,6 +1945,7 @@ mod tests {
                 author_name: "Sam".into(),
                 author_public_id: Some("pub_local_sam".into()),
                 via_session_id: None,
+                agent_for: None,
                 body: "still too dark".into(),
                 via_page: false,
             },
@@ -2110,6 +2113,7 @@ mod tests {
                 author_name: "Owner".into(),
                 author_public_id: Some(w.owner.clone()),
                 via_session_id: None,
+                agent_for: None,
                 body: "unsent".into(),
                 via_page: false,
             },
@@ -2159,6 +2163,7 @@ mod tests {
                 author_name: "Owner".into(),
                 author_public_id: Some(w.owner.clone()),
                 via_session_id: None,
+                agent_for: None,
                 body: "unsent".into(),
                 via_page: false,
             },
@@ -2205,6 +2210,7 @@ mod tests {
                     author_name: "Owner".into(),
                     author_public_id: Some(w.owner.clone()),
                     via_session_id: None,
+                    agent_for: None,
                     body: "on it".into(),
                     via_page: false,
                 },
@@ -2303,6 +2309,7 @@ mod tests {
                     author_name: "Owner".into(),
                     author_public_id: Some(w.owner.clone()),
                     via_session_id: None,
+                    agent_for: None,
                     body: b.into(),
                     via_page: false,
                 },
@@ -2319,6 +2326,7 @@ mod tests {
                 author_name: "A LAN viewer".into(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: "not the owner's".into(),
                 via_page: false,
             },
@@ -2518,6 +2526,7 @@ mod tests {
             author_name: "Ada".into(),
             author_public_id: None,
             via_session_id: None,
+            agent_for: None,
             body: "again".into(),
             via_page: false,
         };

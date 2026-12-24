@@ -112,13 +112,15 @@ const CAPABILITY_LABELS: Record<string, string> = {
   file: "files",
   camera: "the camera",
   location: "your location",
+  frame: "other claxen",
 };
 
 /** The publish answer's `waiting` line for its `pending_capabilities`
  * (`Waiting for approval in Clax: the internet (api.example.com), Claude.`),
  * worded as `clax_core::capabilities::describe` words it: names in the
  * order listed, `net` first when only new hosts wait, `net` carrying its new
- * hosts. `null` when nothing waits. */
+ * hosts, and `frame` last carrying the claxen waiting in `frames`. `null` when
+ * nothing waits. */
 export function waitingLine(pending: unknown): string | null {
   if (pending === null || typeof pending !== "object" || Array.isArray(pending)) return null;
   const strings = (k: string): string[] => {
@@ -127,11 +129,14 @@ export function waitingLine(pending: unknown): string | null {
   };
   const names = strings("capabilities");
   const hosts = strings("hosts");
-  if (names.length === 0 && hosts.length === 0) return null;
+  const frames = strings("frames");
+  if (names.length === 0 && hosts.length === 0 && frames.length === 0) return null;
   if (hosts.length > 0 && !names.includes("net")) names.unshift("net");
+  if (frames.length > 0 && !names.includes("frame")) names.push("frame");
   const words = names.map((n) => {
     const label = CAPABILITY_LABELS[n] ?? n;
-    return n === "net" && hosts.length > 0 ? `${label} (${hosts.join(", ")})` : label;
+    const list = n === "net" ? hosts : n === "frame" ? frames : [];
+    return list.length > 0 ? `${label} (${list.join(", ")})` : label;
   });
   return `Waiting for approval in Clax: ${words.join(", ")}.`;
 }

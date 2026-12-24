@@ -507,7 +507,7 @@ List<(IconData, String)> _capabilityRows(Map<String, Object?> capabilities) {
         Icons.public_rounded,
         hosts.isEmpty
             ? 'Uses the internet'
-            : 'Uses the internet: ${hosts.join(', ')}',
+            : 'Uses the internet: ${netHostWords(hosts)}',
       ),
     for (final k in words.keys.skip(1))
       if (capabilities.containsKey(k)) words[k]!,

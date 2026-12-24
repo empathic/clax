@@ -71,6 +71,12 @@ describe("the app header", () => {
     expect(appByline(app(sam("p_owner"), sam("p_owner")))).toBe("v3 · by Sam");
   });
 
+  it("names an author never recorded as unknown, never as the owner", () => {
+    const unknown = { name: "Unknown", login: null, public_id: null, known: false };
+    expect(appByline(app(unknown))).toBe("v3 by Unknown author · by @akesling");
+    expect(appByline(app(unknown, unknown))).toBe("v3 · by Unknown author");
+  });
+
   it("counts forks", () => {
     expect(forksText(1)).toBe("1 fork");
     expect(forksText(4)).toBe("4 forks");

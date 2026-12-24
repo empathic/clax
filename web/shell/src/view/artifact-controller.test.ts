@@ -1722,7 +1722,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         return url === `/api/artifacts/${ID}` ? { ...loaded, artifact: { ...loaded.artifact, may_approve: true, pending_capabilities: now } } : undefined;
       },
     });
-    await ctl.approve();
+    await ctl.approve(first);
     expect(puts).toEqual([{ version: 2, declaration_sha256: "a".repeat(64) }]);
     await vi.waitFor(() => expect(ctl.pending()).toEqual(second));
     expect(ctl.state.get().approving).toBe(false);
@@ -1782,7 +1782,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     assign.mockClear();
     answer.v = { db: {}, shell: {} };
     answer.pending = null;
-    await ctl.approve();
+    await ctl.approve(pending);
     await vi.waitFor(() => expect(changes()).toEqual([["shell", true]]));
     expect(await use("shell")).toBe(true);
     expect(ctl.pending()).toBeNull();
@@ -1895,6 +1895,78 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(onlyGatedMoved({ db: {} }, { db: {}, room: {} })).toBe(false);
     expect(onlyGatedMoved({ comments: {} }, { comments: { composer_only: true } })).toBe(false);
     expect(onlyGatedMoved({ db: {}, shell: {} }, {})).toBe(false);
+  });
+
+  it("frame_sites_move_as_net_hosts_do_and_frame_share_does_not_count_as_an_approval", async () => {
+    const { declarationMoved, framesMoved, onlyGatedMoved } = await import("./artifact-controller");
+    expect(declarationMoved({ frame: { sites: ["b", "c"] } }, { frame: { sites: ["b"] } })).toBe("removed");
+    expect(declarationMoved({ frame: { sites: ["b"] } }, { frame: { sites: ["b", "c"] } })).toBe("added");
+    expect(declarationMoved({ frame: { sites: ["b"], share: "*" } }, { frame: { share: "*" } })).toBe("removed");
+    expect(onlyGatedMoved({ frame: { share: "*" } }, { frame: { sites: ["b"], share: "*" } })).toBe(true);
+    expect(onlyGatedMoved({ db: {} }, { db: {}, frame: { sites: ["b"] } })).toBe(true);
+    expect(framesMoved({ frame: { share: "*" } }, { frame: { sites: ["b"], share: "*" } })).toBe(true);
+    expect(framesMoved({ shell: {}, frame: { sites: ["b"] } }, { frame: { sites: ["b"] } })).toBe(false);
+    // A changed frame.share is no approval's doing.
+    expect(onlyGatedMoved({ frame: { share: ["b"] } }, { frame: { share: "*" } })).toBe(false);
+    expect(declarationMoved({ frame: { share: ["b"] } }, { frame: { share: "*" } })).toBe("added");
+    expect(declarationMoved({ frame: { share: ["b"] } }, {})).toBe("removed");
+  });
+
+  it("a_frame_site_approved_here_or_withdrawn_reloads_the_page_at_once_and_one_gained_elsewhere_offers_reload", async () => {
+    // Approved in another view: this view's page keeps its state, and the top bar offers Reload.
+    const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v"] } };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
+    await settled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(changes()).toEqual([]);
+    ctl.dispose();
+    // Approved in this view: the page is reloaded at once, to frame the site.
+    const pending = { version: 2, capabilities: [], hosts: [], frames: ["8r4m0nay3c5v"], declaration_sha256: "d".repeat(64) };
+    const h = await servedWith({ shell: {} }, pending);
+    await streamOf(h.frame);
+    h.assign.mockClear();
+    h.answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v"] } };
+    h.answer.pending = null;
+    await h.ctl.approve(pending);
+    expect(h.assign).toHaveBeenCalledTimes(1);
+    expect(h.ctl.state.get().declarationStale).toBe(false);
+    // The answer after it, an event's included, is no longer this view's approval.
+    h.assign.mockClear();
+    h.answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v", "2b4t7q3k9mzx"] } };
+    h.ctl.permissionsChanged();
+    await vi.waitFor(() => expect(h.ctl.state.get().declarationStale).toBe(true));
+    expect(h.assign).not.toHaveBeenCalled();
+    h.ctl.dispose();
+    // Withdrawn anywhere: the page could otherwise go on framing it, so it is reloaded at once.
+    const w = await servedWith({ frame: { sites: ["8r4m0nay3c5v"], share: "*" } });
+    const es2 = await streamOf(w.frame);
+    w.assign.mockClear();
+    w.answer.v = { frame: { share: "*" } };
+    es2.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(w.assign).toHaveBeenCalledTimes(1));
+    w.ctl.dispose();
+  });
+
+  it("approve_names_the_waiting_frame_sites_of_the_declaration_shown_not_the_ones_held_since", async () => {
+    const pending = { version: 2, capabilities: ["shell"], hosts: [], frames: ["8r4m0nay3c5v"], declaration_sha256: "e".repeat(64) };
+    // Since it was shown, a withdrawal elsewhere made another clax wait: same version and digest.
+    const held = { ...pending, frames: ["2b4t7q3k9mzx", "8r4m0nay3c5v"] };
+    const puts: unknown[] = [];
+    const { ctl } = await started({
+      artifact: { pending_capabilities: held, may_approve: true },
+      routes: (url, init) => {
+        if (url.endsWith("/capability-approval") && init?.method === "PUT") { puts.push(JSON.parse(String(init.body))); return { ok: true }; }
+        return undefined;
+      },
+    });
+    expect(ctl.pending()).toEqual(held);
+    await ctl.approve(pending);
+    expect(puts).toEqual([{ version: 2, declaration_sha256: "e".repeat(64), frames: ["8r4m0nay3c5v"] }]);
+    ctl.dispose();
   });
 
   it("carries app=1 in its URLs and no other query", async () => {

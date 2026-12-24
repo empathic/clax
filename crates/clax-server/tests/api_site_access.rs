@@ -2274,7 +2274,7 @@ async fn revoking_a_person_closes_their_world_sites_visitor_sockets() {
             &clax_core::audit::AuditCtx::DAEMON,
             &clax_core::ArtifactId::parse(&board).unwrap(),
             None,
-            Some(&mia_pid),
+            &clax_core::attribution::Attribution::of_token(&mia_pid),
             None,
         )
         .await
@@ -4167,7 +4167,8 @@ fn purged_draft(st: &clax_store::Store) -> clax_core::ArtifactId {
         }))
         .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+    .by(clax_core::attribution::Attribution::Owner);
     let d = st.create_draft(&ctx, None, p).unwrap();
     let did = clax_core::ArtifactId::parse(&d.artifact.id).unwrap();
     st.clax_object_made(&did).unwrap();
@@ -5581,4 +5582,864 @@ async fn a_draft_on_a_site_served_elsewhere_is_served_by_the_instance() {
         *sites.handing.get().unwrap().handed.lock().unwrap(),
         [format!("GET {url}")]
     );
+}
+
+// The framed sign-in (docs/contract.md, "Framing other claxen"): a frame of
+// a private site's live root that another clax may show gets a page with a
+// sign-in button, whose tab ends on a page of the site that hands the code
+// back to the frame, which redeems it beside its own partitioned state.
+
+/// An ID no artifact here has: who frames is never looked up.
+const FRAMER: &str = "8r4m0nay3c5v";
+
+/// An artifact made with the token, declaring `caps`.
+async fn declaring(ts: &TestServer, title: &str, caps: Value) -> String {
+    let (s, v) = ts
+        .token_call(
+            reqwest::Method::POST,
+            "/api/artifacts",
+            json!({"contract": "clax@1.0", "title": title, "capabilities": caps,
+                "files": {"index.html": {"content": format!("<h1>{title}</h1>"), "encoding": "utf8"}}}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    v["artifact"]["id"].as_str().unwrap().to_string()
+}
+
+/// A navigation of `path` on `aid`'s site host, framed or top-level, with
+/// `cookie`.
+async fn navigate(
+    ts: &TestServer,
+    aid: &str,
+    path: &str,
+    framed: bool,
+    cookie: Option<&str>,
+) -> reqwest::Response {
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let mut r = raw
+        .get(format!("{}{path}", ts.base))
+        .header(HOST, ts.site_host(aid))
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", if framed { "iframe" } else { "document" });
+    if let Some(c) = cookie {
+        r = r.header(COOKIE, c);
+    }
+    r.send().await.unwrap()
+}
+
+/// The `Set-Cookie` values of `h`.
+fn cookies(h: &reqwest::header::HeaderMap) -> Vec<String> {
+    h.get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect()
+}
+
+/// The single `Content-Security-Policy` of `h`.
+fn one_policy(h: &reqwest::header::HeaderMap) -> String {
+    let all: Vec<_> = h
+        .get_all("content-security-policy")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all[0].clone()
+}
+
+/// Whether `csp` is `default-src 'none'`, a nonce's script and style, no
+/// base or form, then `frame`.
+fn nonce_policy(csp: &str, frame: &str) -> bool {
+    let Some(rest) = csp.strip_prefix("default-src 'none'; script-src 'nonce-") else {
+        return false;
+    };
+    let Some((nonce, rest)) = rest.split_once("'; ") else {
+        return false;
+    };
+    rest == format!("style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; {frame}")
+}
+
+/// A framed sign-in page's headers and body.
+async fn page_of(r: reqwest::Response) -> (reqwest::header::HeaderMap, String) {
+    let h = r.headers().clone();
+    (h, r.text().await.unwrap())
+}
+
+/// What a framed sign-in page holds: its state (from its cookie, which is
+/// partitioned) and the `/site-signin` address its button opens.
+fn signin_page(h: &reqwest::header::HeaderMap, html: &str) -> (String, String) {
+    let set = cookies(h);
+    assert_eq!(set.len(), 1, "{set:?}");
+    assert!(
+        set[0].starts_with("clax_site_state=") && set[0].contains("; Partitioned"),
+        "{set:?}"
+    );
+    let state = set[0]["clax_site_state=".len()..]
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(html.contains(">Sign in to view</button>"), "{html}");
+    assert!(
+        html.contains("target=\"_blank\" rel=\"noopener\">Open in a tab</a>"),
+        "{html}"
+    );
+    // A blocked tab (`open` answers null) is said, pointing to the link.
+    assert!(
+        html.contains("w=open(U,\"_blank\");if(!w)document.getElementById(\"blocked\").hidden=!1")
+            && html.contains("<p id=\"blocked\" hidden>This browser blocked the sign-in tab"),
+        "{html}"
+    );
+    // A code taken from the window it opened, at its own origin, is
+    // acknowledged to that window alone before the frame redeems it.
+    assert!(
+        html.contains(
+            "if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
+e.source.postMessage({type:\"clax:site-code-taken\"},location.origin);location.replace("
+        ) && html.contains("next:typeof m.next===\"string\"?m.next:N,signin:\"frame\"}))"),
+        "{html}"
+    );
+    let at = html.find("const U=\"").expect("the sign-in address") + "const U=\"".len();
+    let url = html[at..][..html[at..].find('"').unwrap()].to_string();
+    assert!(
+        url.ends_with(&format!("&state={state}&frame=1")),
+        "{url} {state}"
+    );
+    (state, url)
+}
+
+/// The framed sign-in page's variant for a browser that did not keep the
+/// frame's state cookie: it says so, sets no state, has no sign-in button,
+/// and offers only **Open in a tab**, to `open`.
+fn cookies_not_kept_page(h: &reqwest::header::HeaderMap, html: &str, open: &str) {
+    assert!(
+        cookies(h)
+            .iter()
+            .all(|c| !c.starts_with("clax_site_state=")),
+        "{:?}",
+        cookies(h)
+    );
+    assert!(
+        html.contains("<p>This browser does not keep this frame's sign-in.</p>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("Sign in to view") && !html.contains("/site-signin"),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "<a href=\"{open}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a>"
+        )),
+        "{html}"
+    );
+}
+
+/// A state of a state's form (43 base64url characters).
+const FRAME_STATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_STATE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[tokio::test]
+async fn a_frame_of_a_private_root_another_clax_may_show_gets_the_sign_in_page() {
+    let site = Site::new().await;
+    let ts = &site.ts;
+    let port = ts.addr.port();
+    let shell = format!("frame-ancestors 'self' {}", site.origin);
+    let named = declaring(ts, "Named secret", json!({"frame": {"share": [FRAMER]}})).await;
+    let anyone = declaring(ts, "Anyone secret", json!({"frame": {"share": "*"}})).await;
+    let none = declaring(ts, "No share secret", json!({})).await;
+    let state_cookie = format!("clax_site_state={FRAME_STATE}");
+    for (aid, frame) in [
+        (&named, format!("{shell} http://{FRAMER}.localhost:{port}")),
+        (&anyone, format!("{shell} *")),
+    ] {
+        for (path, cookie) in [
+            ("/", None),
+            ("/a/page.html?x=1", None),
+            // A frame that holds a state (a sign-in begun before) too.
+            ("/", Some(state_cookie.as_str())),
+        ] {
+            let r = navigate(ts, aid, path, true, cookie).await;
+            assert_eq!(r.status(), 200, "{aid} {path}");
+            let (h, html) = page_of(r).await;
+            assert!(nonce_policy(&one_policy(&h), &frame), "{}", one_policy(&h));
+            assert!(h["cache-control"].to_str().unwrap().contains("no-store"));
+            assert_eq!(h["referrer-policy"], "no-referrer");
+            let (state, url) = signin_page(&h, &html);
+            let host = ts.site_host(aid).replace(':', "%3A");
+            let next: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+            assert_eq!(
+                url,
+                format!(
+                    "{}/site-signin?host={host}&next={next}&state={state}&frame=1",
+                    site.origin
+                )
+            );
+            // On a hosted Clax, Open in a tab is the site's own address.
+            assert!(
+                html.contains(&format!("<a href=\"{path}\" target=\"_blank\"")),
+                "{html}"
+            );
+            // Nothing of the artifact.
+            assert!(!html.contains("secret") && !html.contains("<h1>"), "{html}");
+            // The frame's own state is kept; only a frame with none is told
+            // so, for the shell's frame.
+            if cookie.is_some() {
+                assert_eq!(state, FRAME_STATE);
+                assert!(!html.contains("clax:no-cookie"), "{html}");
+            } else {
+                assert!(
+                    html.contains(
+                        "for(const o of S)parent.postMessage({type:\"clax:no-cookie\"},o);"
+                    ) && html.contains("clax:storage-access"),
+                    "{html}"
+                );
+            }
+        }
+        // Outside the live root, at the top level, and for a subresource:
+        // as before.
+        let r = navigate(ts, aid, "/_clax/v/1/", true, None).await;
+        assert_eq!(r.status(), 200);
+        let first = r.headers()["content-security-policy"].to_str().unwrap();
+        assert!(
+            first.ends_with(&format!("; frame-ancestors {}", site.origin)),
+            "the no-cookie page: {first}"
+        );
+        let r = navigate(ts, aid, "/", false, None).await;
+        assert_eq!(r.status(), 302);
+        assert!(
+            r.headers()[LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("/site-signin?")
+        );
+        assert_eq!(site.on_site(aid, "/", None).await.status(), 401);
+    }
+    // With no share, and on a draft artifact whatever it declares, nothing
+    // changes: the no-cookie page, or the redirect to sign in.
+    let draft = draft_sharing(ts, json!("*")).await;
+    for aid in [&none, &draft] {
+        let r = navigate(ts, aid, "/", true, None).await;
+        assert_eq!(r.status(), 200, "{aid}");
+        assert!(
+            r.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .ends_with(&format!("; frame-ancestors {}", site.origin)),
+            "{aid}"
+        );
+        assert!(
+            !r.text().await.unwrap().contains("Sign in to view"),
+            "{aid}"
+        );
+        let r = navigate(ts, aid, "/", true, Some(&state_cookie)).await;
+        assert_eq!(r.status(), 302, "{aid}");
+    }
+    // Open to the world: a visitor, served the page, as before.
+    let owner = site.owner().await;
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PATCH,
+            &format!("/api/artifacts/{named}"),
+            json!({"site_access": "world"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let r = navigate(ts, &named, "/", true, None).await;
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains("<h1>Named secret</h1>"));
+}
+
+/// Follows a framed sign-in page's button address as `b`'s top-level tab:
+/// the public host's answer, unfollowed.
+async fn tab(site: &Site, b: &Browser, url: &str) -> reqwest::Response {
+    site.public(
+        b,
+        reqwest::Method::GET,
+        &url[url.find("/site-signin").unwrap()..],
+    )
+    .send()
+    .await
+    .unwrap()
+}
+
+/// The code in a hand-back address.
+fn code_in(to: &str) -> String {
+    let q = to.split_once('?').unwrap().1;
+    url::form_urlencoded::parse(q.as_bytes())
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned()
+}
+
+/// The framed sign-in page's redemption of `code` for `/` on `aid`'s site
+/// (`signin=frame`), framed or not, by a browser holding `state`.
+async fn redeem_framed(
+    ts: &TestServer,
+    aid: &str,
+    code: &str,
+    framed: bool,
+    state: Option<&str>,
+) -> reqwest::Response {
+    redeem_marked(ts, aid, code, framed, state, true).await
+}
+
+/// [`redeem_framed`], naming the framed sign-in page (`signin=frame`) when
+/// `marked`, as the shell's own handshake does not.
+async fn redeem_marked(
+    ts: &TestServer,
+    aid: &str,
+    code: &str,
+    framed: bool,
+    state: Option<&str>,
+    marked: bool,
+) -> reqwest::Response {
+    let cookie = state.map(|s| format!("clax_site_state={s}"));
+    let marker = if marked { "&signin=frame" } else { "" };
+    navigate(
+        ts,
+        aid,
+        &format!("/_clax/session?code={code}&next=%2F{marker}"),
+        framed,
+        cookie.as_deref(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_sign_in_tab_hands_its_code_back_and_the_frame_redeems_it_beside_its_state() {
+    let site = Site::new().await;
+    let ts = &site.ts;
+    let owner = site.owner().await;
+    let aid = declaring(ts, "Plan", json!({"frame": {"share": [FRAMER]}})).await;
+    let host = ts.site_host(&aid);
+    let (h, html) = page_of(navigate(ts, &aid, "/", true, None).await).await;
+    let (state, url) = signin_page(&h, &html);
+
+    // Signed out: the sign-in page, which comes back to the same address.
+    let r = tab(&site, &Browser::default(), &url).await;
+    assert_eq!(r.status(), 302);
+    let to = r.headers()[LOCATION].to_str().unwrap();
+    assert!(
+        to.starts_with("/signin?next=") && to.contains("frame%3D1"),
+        "{to}"
+    );
+    // No right: the artifact's page.
+    let (sam, _) = site.member(&owner, "Sam").await;
+    let r = tab(&site, &sam, &url).await;
+    assert_eq!(r.headers()[LOCATION], format!("/a/{aid}"));
+    // May read: a code, handed to the site's hand-back page.
+    let r = tab(&site, &owner, &url).await;
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    assert_eq!(r.headers()["referrer-policy"], "no-referrer");
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    assert!(
+        to.starts_with(&format!("http://{host}/_clax/session/hand-back?code="))
+            && to.ends_with("&next=%2F"),
+        "{to}"
+    );
+    let code = code_in(&to);
+
+    // The hand-back page: posts the code to its opener, at its own origin
+    // alone, and loads nothing; nothing may frame it. It closes only on the
+    // opener's acknowledgement from its own origin: its one close() is in
+    // that handler, so an opener of another origin cannot learn from the
+    // tab closing that this browser may read the artifact.
+    let r = site
+        .on_site(&aid, &to[to.find("/_clax/").unwrap()..], None)
+        .await;
+    assert_eq!(r.status(), 200);
+    let (h, html) = page_of(r).await;
+    assert!(
+        nonce_policy(&one_policy(&h), "frame-ancestors 'none'"),
+        "{}",
+        one_policy(&h)
+    );
+    assert_eq!(h["cache-control"], "no-store");
+    assert_eq!(h["referrer-policy"], "no-referrer");
+    assert!(h.get(SET_COOKIE).is_none());
+    assert!(
+        html.contains(&format!(
+            "if(opener){{addEventListener(\"message\",e=>{{if(e.source===opener&&e.origin===location.origin&&e.data&&e.data.type===\"clax:site-code-taken\")close()}});\
+opener.postMessage({{\"code\":\"{code}\",\"next\":\"/\",\"type\":\"clax:site-code\"}},location.origin)}}"
+        )),
+        "{html}"
+    );
+    assert_eq!(html.matches("close()").count(), 1, "{html}");
+    assert_eq!(html.matches(&code).count(), 1, "{html}");
+    assert!(
+        !html.contains("\"*\"") && !html.contains("src=") && !html.contains("href="),
+        "{html}"
+    );
+    assert!(html.contains("history.replaceState(null,\"\",location.pathname)"));
+    assert!(html.contains("Sign-in done. Return to the page you came from."));
+
+    // The frame redeems it beside its own state: a partitioned session.
+    let r = redeem_framed(ts, &aid, &code, true, Some(&state)).await;
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], "/");
+    let set = cookies(r.headers());
+    assert_eq!(
+        set.len(),
+        1,
+        "a frame's redemption keeps its state: {set:?}"
+    );
+    assert!(
+        set[0].starts_with("clax_site=") && set[0].contains("Partitioned"),
+        "{set:?}"
+    );
+    let cookie = set[0].split(';').next().unwrap().to_string();
+    let r = navigate(ts, &aid, "/", true, Some(&cookie)).await;
+    assert_eq!(r.status(), 200);
+    let p = one_policy(r.headers());
+    assert!(p.contains(&format!("http://{FRAMER}.localhost:")), "{p}");
+    assert!(r.text().await.unwrap().contains("<h1>Plan</h1>"));
+    // The code was one use.
+    let r = redeem_framed(ts, &aid, &code, true, Some(&state)).await;
+    assert!(
+        cookies(r.headers())
+            .iter()
+            .all(|c| !c.starts_with("clax_site="))
+    );
+
+    // The share dropped: the next navigation is no longer framed by it,
+    // whatever cookie the frame holds.
+    let r = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions", ts.base)),
+        )
+        .json(&json!({"if_version": 1, "capabilities": {},
+            "files": {"index.html": {"content": "<h1>Plan</h1>", "encoding": "utf8"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201, "{}", r.text().await.unwrap());
+    let r = navigate(ts, &aid, "/", true, Some(&cookie)).await;
+    assert_eq!(r.status(), 200);
+    assert!(
+        one_policy(r.headers()).starts_with(&format!(
+            "frame-ancestors 'self' {}; default-src",
+            site.origin
+        )),
+        "{}",
+        one_policy(r.headers())
+    );
+    // Signing out refuses the next request.
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s} {v}");
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 401);
+}
+
+#[tokio::test]
+async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_sign_in_page() {
+    let site = Site::new().await;
+    let ts = &site.ts;
+    let owner = site.owner().await;
+    let aid = declaring(ts, "Plan", json!({"frame": {"share": "*"}})).await;
+    // An attacker's frame: its state, and the sign-in address it would lure
+    // a victim into opening.
+    let (h, html) = page_of(navigate(ts, &aid, "/", true, None).await).await;
+    let (_attackers, url) = signin_page(&h, &html);
+    // The victim opens it, signed in: the code goes to the site's own page
+    // in the victim's browser, never to an address the attacker names.
+    let to = tab(&site, &owner, &url).await.headers()[LOCATION]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(to.starts_with(&format!(
+        "http://{}/_clax/session/hand-back?",
+        ts.site_host(&aid)
+    )));
+    // Presented in another browser (no state, another state, a top-level
+    // visit with no state), a code signs no one in; a frame that fails
+    // lands back on the sign-in page, with no redirect to follow: its button
+    // and link still there where the frame kept a state cookie, and where
+    // it sent none of the site's cookies (the browser did not keep the
+    // state cookie the sign-in page set), a page that says so and offers
+    // the link alone.
+    for (framed, state) in [(true, None), (true, Some(OTHER_STATE)), (false, None)] {
+        let r = tab(&site, &owner, &url).await;
+        let code = code_in(r.headers()[LOCATION].to_str().unwrap());
+        let r = redeem_framed(ts, &aid, &code, framed, state).await;
+        assert!(
+            cookies(r.headers())
+                .iter()
+                .all(|c| !c.starts_with("clax_site=")),
+            "{framed} {state:?}"
+        );
+        if framed {
+            assert_eq!(r.status(), 200, "{state:?}");
+            let (h, html) = page_of(r).await;
+            let p = one_policy(&h);
+            assert!(
+                nonce_policy(&p, &format!("frame-ancestors 'self' {} *", site.origin)),
+                "{p}"
+            );
+            match state {
+                Some(s) => assert_eq!(signin_page(&h, &html).0, s),
+                None => cookies_not_kept_page(&h, &html, "/"),
+            }
+        } else {
+            assert_eq!(r.status(), 302);
+            assert!(
+                r.headers()[LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .contains("/site-signin?")
+            );
+        }
+    }
+    // A failed redemption that does not name the framed sign-in page (the
+    // shell's own handshake) keeps the old path: in a frame that holds a
+    // state, the redirect to sign in at the public host; in one that holds
+    // none of the site's cookies, the no-cookie page only the shell may
+    // frame. Both are what a framed navigation off the live root already
+    // gets.
+    for marked in [false, true] {
+        let r = redeem_marked(ts, &aid, "nope", true, Some(OTHER_STATE), marked).await;
+        if marked {
+            assert_eq!(r.status(), 200);
+            assert!(
+                r.text()
+                    .await
+                    .unwrap()
+                    .contains(">Sign in to view</button>")
+            );
+        } else {
+            assert_eq!(r.status(), 302);
+            let to = r.headers()[LOCATION].to_str().unwrap();
+            assert!(
+                to.starts_with(&format!("{}/site-signin?", site.origin))
+                    && to.contains(&format!("&state={OTHER_STATE}"))
+                    && !to.contains("frame=1"),
+                "{to}"
+            );
+        }
+    }
+    let r = redeem_marked(ts, &aid, "nope", true, None, false).await;
+    assert_eq!(r.status(), 200);
+    let first = r.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        first.ends_with(&format!("; frame-ancestors {}", site.origin)),
+        "the no-cookie page: {first}"
+    );
+    assert!(!r.text().await.unwrap().contains("Sign in to view"));
+    // Opened with no opener (or one of another origin), the hand-back page
+    // posts the code to no one: its only post is to a window of the site's
+    // own origin, and it loads nothing that could carry it off.
+    let code = code_in(&to);
+    let (h, html) = page_of(
+        site.on_site(&aid, &to[to.find("/_clax/").unwrap()..], None)
+            .await,
+    )
+    .await;
+    assert!(html.contains(&format!("\"code\":\"{code}\"")));
+    assert_eq!(html.matches("postMessage(").count(), 1, "{html}");
+    assert!(html.contains("location.origin)}") && !html.contains("\"*\""));
+    assert!(one_policy(&h).starts_with("default-src 'none';"));
+    // A code not of a code's form is relayed to no one, and the page stays
+    // open on its text.
+    let (_, html) = page_of(
+        site.on_site(
+            &aid,
+            "/_clax/session/hand-back?code=%3C%2Fscript%3E&next=%2F",
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        !html.contains("postMessage") && !html.contains("close()"),
+        "{html}"
+    );
+    assert!(html.contains("Sign-in done. Return to the page you came from."));
+    // An address off the site is never where it goes on to.
+    let (_, html) = page_of(
+        site.on_site(
+            &aid,
+            "/_clax/session/hand-back?code=abc&next=https%3A%2F%2Fevil.example%2F",
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert!(html.contains("\"next\":\"/\""), "{html}");
+}
+
+#[tokio::test]
+async fn a_local_owners_tab_signs_the_frame_in() {
+    let ts = TestServer::spawn().await;
+    let aid = declaring(&ts, "Doc", json!({"frame": {"share": [FRAMER]}})).await;
+    let r = navigate(&ts, &aid, "/", true, None).await;
+    assert_eq!(r.status(), 200);
+    let (h, html) = page_of(r).await;
+    let (state, url) = signin_page(&h, &html);
+    let port = ts.addr.port();
+    assert!(
+        url.starts_with(&format!("http://localhost:{port}/site-signin?")),
+        "{url}"
+    );
+    // Open in a tab leads to the clax in the shell on the public origin,
+    // never to the site top-level, which would be sent to a /site-signin
+    // the local gate refuses.
+    assert!(
+        html.contains(&format!(
+            "<a href=\"http://localhost:{port}/a/{aid}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a>"
+        )),
+        "{html}"
+    );
+    // A failed redemption in a frame that kept no cookie: the variant, its
+    // link to the shell too.
+    let r = redeem_framed(&ts, &aid, "nope", true, None).await;
+    assert_eq!(r.status(), 200);
+    let (h, html) = page_of(r).await;
+    cookies_not_kept_page(&h, &html, &format!("http://localhost:{port}/a/{aid}"));
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let open = |cookie: Option<String>| {
+        let mut r = raw
+            .get(format!(
+                "{}{}",
+                ts.base,
+                &url[url.find("/site-signin").unwrap()..]
+            ))
+            .header(ACCEPT, "text/html")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document");
+        if let Some(c) = cookie {
+            r = r.header(COOKIE, c);
+        }
+        async move { r.send().await.unwrap() }
+    };
+    // A navigation carries the owner session's cookie, never its proof
+    // (kept in the origin's localStorage): every browser, the owner's or
+    // not, gets the page that asks for the code with the proof it keeps.
+    for cookie in [None, Some(ts.owner_cookie())] {
+        let r = open(cookie.clone()).await;
+        assert_eq!(r.status(), 200, "{cookie:?}");
+        let (h, html) = page_of(r).await;
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(h["referrer-policy"], "no-referrer");
+        let csp = h["content-security-policy"].to_str().unwrap();
+        let nonce = csp
+            .strip_prefix("default-src 'none'; script-src 'nonce-")
+            .and_then(|r| r.split_once('\''))
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            csp,
+            format!(
+                "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            )
+        );
+        assert!(
+            html.contains(&format!("<style nonce=\"{nonce}\">")),
+            "{html}"
+        );
+        // The server names the site's route; the page computes no ID.
+        assert!(
+            html.contains(&format!("fetch(\"/api/artifacts/{aid}/site-code\","))
+                && !html.contains("split(")
+                && html.contains("hand_back:true")
+                && html.contains(clax_http::local_trust::PROOF_HEADER),
+            "{html}"
+        );
+        assert!(!html.contains("Doc"), "nothing of the daemon's: {html}");
+    }
+    // Without frame=1, and with frame=1 for a host that is no site,
+    // /site-signin keeps its refusal.
+    for q in [
+        "host=x&next=%2F&state=s".to_string(),
+        "host=x&next=%2F&state=s&frame=1".to_string(),
+        format!("host=localhost%3A{port}&next=%2F&state=s&frame=1"),
+    ] {
+        let r = raw
+            .get(format!("{}/site-signin?{q}", ts.base))
+            .header(ACCEPT, "text/html")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{q}");
+    }
+    // The page's request without the proof is refused.
+    let r = raw
+        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
+        .header(COOKIE, ts.owner_cookie())
+        .json(&json!({"next": "/", "partitioned": true, "state": state, "hand_back": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    // The page's request, with the proof: a code for the hand-back page.
+    let r = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/site-code", ts.base)),
+        )
+        .json(&json!({"next": "/", "partitioned": true, "state": state, "hand_back": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let to = r.json::<Value>().await.unwrap()["src"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        to.starts_with(&format!(
+            "http://{}/_clax/session/hand-back?code=",
+            ts.site_host(&aid)
+        )),
+        "{to}"
+    );
+    let r = redeem_framed(&ts, &aid, &code_in(&to), true, Some(&state)).await;
+    assert_eq!(r.status(), 302);
+    let set = cookies(r.headers());
+    assert!(
+        set[0].starts_with("clax_site=") && set[0].contains("Partitioned"),
+        "{set:?}"
+    );
+    let r = navigate(
+        &ts,
+        &aid,
+        "/",
+        true,
+        Some(set[0].split(';').next().unwrap()),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains("<h1>Doc</h1>"));
+}
+
+/// A draft artifact made with the token, declaring `frame.share` `share`:
+/// its ID. A draft's share is never active.
+async fn draft_sharing(ts: &TestServer, share: Value) -> String {
+    let r = ts
+        .authed(ts.client.post(format!("{}/api/drafts", ts.base)))
+        .json(
+            &json!({"of": null, "contract": "clax@1.0", "title": "Draft secret",
+            "capabilities": {"frame": {"share": share}},
+            "files": {"index.html": "<h1>Draft secret</h1>"}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    r.json::<Value>().await.unwrap()["draft"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The public host's `/site-signin` address for `aid`'s site, for `/`, with
+/// [`FRAME_STATE`], and `frame=1` when `frame`.
+fn signin_path(ts: &TestServer, aid: &str, frame: bool) -> String {
+    let host: String = url::form_urlencoded::byte_serialize(ts.site_host(aid).as_bytes()).collect();
+    format!(
+        "/site-signin?host={host}&next=%2F&state={FRAME_STATE}{}",
+        if frame { "&frame=1" } else { "" }
+    )
+}
+
+#[tokio::test]
+async fn a_frames_code_is_minted_only_for_a_clax_another_may_frame() {
+    let site = Site::new().await;
+    let ts = &site.ts;
+    let owner = site.owner().await;
+    let named = declaring(ts, "Named", json!({"frame": {"share": [FRAMER]}})).await;
+    let none = declaring(ts, "No share", json!({})).await;
+    let draft = draft_sharing(ts, json!("*")).await;
+    let to = |r: &reqwest::Response| r.headers()[LOCATION].to_str().unwrap().to_string();
+    // A clax another may frame: the tab's code, handed back.
+    let r = tab(&site, &owner, &signin_path(ts, &named, true)).await;
+    assert!(
+        to(&r).contains("/_clax/session/hand-back?code="),
+        "{}",
+        to(&r)
+    );
+    let (s, src) = site
+        .code(
+            &owner,
+            &named,
+            json!({"partitioned": true, "hand_back": true}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    assert!(src.contains("/_clax/session/hand-back?code="), "{src}");
+    // One that shares to no one, and a draft whatever it declares: as for a
+    // browser that may not read it, the artifact's page and 404.
+    for aid in [&none, &draft] {
+        let r = tab(&site, &owner, &signin_path(ts, aid, true)).await;
+        assert_eq!(r.status(), 302, "{aid}");
+        assert_eq!(to(&r), format!("/a/{aid}"), "{aid}");
+        let (s, src) = site
+            .code(&owner, aid, json!({"partitioned": true, "hand_back": true}))
+            .await;
+        assert_eq!((s, src.as_str()), (404, ""), "{aid}");
+    }
+    // Without frame=1 it signs the browser in as before.
+    let r = tab(&site, &owner, &signin_path(ts, &none, false)).await;
+    assert!(to(&r).contains("/_clax/session?code="), "{}", to(&r));
+    let (s, _) = site.code(&owner, &none, json!({"partitioned": true})).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn a_local_frames_code_is_minted_only_for_a_clax_another_may_frame() {
+    let ts = TestServer::spawn().await;
+    let named = declaring(&ts, "Named", json!({"frame": {"share": [FRAMER]}})).await;
+    let none = declaring(&ts, "No share", json!({})).await;
+    let draft = draft_sharing(&ts, json!([FRAMER])).await;
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    // `/site-signin` with the owner's credential, and `site-code`.
+    let signin = |aid: &str, frame: bool| {
+        let r = ts.authed(raw.get(format!("{}{}", ts.base, signin_path(&ts, aid, frame))));
+        async move {
+            let r = r.send().await.unwrap();
+            assert_eq!(r.status(), 302);
+            r.headers()[LOCATION].to_str().unwrap().to_string()
+        }
+    };
+    let code = |aid: &str, hand_back: bool| {
+        let r = ts
+            .authed(
+                ts.client
+                    .post(format!("{}/api/artifacts/{aid}/site-code", ts.base)),
+            )
+            .json(&json!({"next": "/", "partitioned": true, "state": FRAME_STATE, "hand_back": hand_back}));
+        async move { r.send().await.unwrap().status() }
+    };
+    assert!(
+        signin(&named, true)
+            .await
+            .contains("/_clax/session/hand-back?code=")
+    );
+    assert_eq!(code(&named, true).await, 200);
+    for aid in [&none, &draft] {
+        assert_eq!(signin(aid, true).await, format!("/a/{aid}"), "{aid}");
+        assert_eq!(code(aid, true).await, 404, "{aid}");
+    }
+    assert!(signin(&none, false).await.contains("/_clax/session?code="));
+    assert_eq!(code(&none, false).await, 200);
 }

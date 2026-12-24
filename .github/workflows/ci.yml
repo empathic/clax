@@ -114,7 +114,12 @@ jobs:
   # On a pull request into prod: it comes from a release branch of this
   # repository (scripts/check-release-head.sh), and the head's version is
   # X.Y.Z, every version file agrees, and it is greater than prod's
-  # (scripts/check-version-bump.sh). The full fetch brings origin/prod.
+  # (scripts/check-version-bump.sh); and it holds the newest release
+  # before it, that release's pin and its carry to main, with no newer
+  # release tagged (scripts/check-release-current.sh). The full fetch
+  # brings origin/prod, origin/main and the tags. A tag made later makes
+  # this result stale: Deploy prod's recheck job runs this job again on
+  # every open release pull request once it tags a release.
   version:
     if: ${{ github.event_name == 'pull_request' && github.base_ref == 'prod' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -129,6 +134,8 @@ jobs:
         run: scripts/check-release-head.sh "$HEAD_REF" "$HEAD_REPO" "$GITHUB_REPOSITORY"
       - name: Check the version is raised over prod's
         run: scripts/check-version-bump.sh origin/prod
+      - name: Check it holds the newest release, its pin and its carry to main
+        run: scripts/check-release-current.sh origin/main
 
   # The perf benchmarks after every green push to main, kept in a log, never
   # a gate (docs/usage.md, "Developing Clax"): each run appends one JSON line to
