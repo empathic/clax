@@ -9,12 +9,15 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct ManualSleeper {
     pending: std::sync::Mutex<Vec<(Duration, tokio::sync::oneshot::Sender<()>)>>,
+    /// Every sleep's duration, in the order they began.
+    begun: std::sync::Mutex<Vec<Duration>>,
     changed: tokio::sync::Notify,
 }
 
 impl clax_realtime::questions::Sleeper for ManualSleeper {
     fn sleep(&self, d: Duration) -> futures::future::BoxFuture<'static, ()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        self.begun.lock().unwrap().push(d);
         self.pending.lock().unwrap().push((d, tx));
         self.changed.notify_waiters();
         Box::pin(async move {
@@ -33,6 +36,16 @@ impl ManualSleeper {
         let mut p = self.pending.lock().unwrap();
         p.retain(|(_, tx)| !tx.is_closed());
         p.iter().filter(|(x, _)| *x == d).count()
+    }
+
+    /// How many sleeps of `d` began, whatever became of them.
+    pub fn begun(&self, d: Duration) -> usize {
+        self.begun
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| **x == d)
+            .count()
     }
 
     /// Returns once `n` sleeps of `d` are waiting; panics past the

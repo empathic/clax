@@ -53,6 +53,40 @@ async fn as_lan(
     next.run(req).await
 }
 
+/// The requests a test daemon took, oldest first, each as `METHOD
+/// /path?query` ([`TestServer::requests`]).
+#[derive(Clone, Default)]
+pub struct Requests(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Requests {
+    /// How many requests came so far.
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The requests after the first `n` ([`Requests::len`] earlier).
+    pub fn since(&self, n: usize) -> Vec<String> {
+        self.0.lock().unwrap()[n..].to_vec()
+    }
+
+    /// Notes each request before it is answered.
+    async fn note(
+        axum::extract::State(log): axum::extract::State<Requests>,
+        req: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        log.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", req.method(), req.uri()));
+        next.run(req).await
+    }
+}
+
 /// A listener on an ephemeral port of `bind`, and for an IPv4 `bind` a
 /// socket bound, not listening, to the same port on `[::1]`.
 ///
@@ -357,6 +391,8 @@ pub struct TestServer {
     /// The server's state, for calling what a host calls beside the router
     /// (a socket's reopening).
     pub state: AppState,
+    /// Every request the daemon took.
+    pub requests: Requests,
     /// The owner browser session a browser of the owner's holds, opened
     /// when the daemon started (`None` on a hosted daemon, which has none):
     /// its cookie value and its proof.
@@ -825,6 +861,7 @@ impl TestServer {
                 .build()
                 .unwrap()
         };
+        let requests = Requests::default();
         let app = if shutdown {
             clax_server::router::build_router_with_shutdown(
                 state,
@@ -833,7 +870,11 @@ impl TestServer {
         } else {
             build_router(state)
         }
-        .layer(axum::middleware::from_fn(as_lan));
+        .layer(axum::middleware::from_fn(as_lan))
+        .layer(axum::middleware::from_fn_with_state(
+            requests.clone(),
+            Requests::note,
+        ));
         tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -860,6 +901,7 @@ impl TestServer {
             seats,
             live_layers,
             state: kept_state,
+            requests,
             owner_session,
             browser: std::sync::OnceLock::new(),
             extension_id,
