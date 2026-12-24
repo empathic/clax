@@ -105,7 +105,7 @@ async function main() {
       const refused = r.status === 401 && r.body?.error?.code === "no_credential";
       check(refused || r.status === 404 || r.status === 405, `without test routes ${method} /do/wasm-test${path} is not the spike's`, r);
     }
-    for (const [method, path] of [["GET", "/_worker/alarm"], ["POST", "/_worker/hibernate"], ["GET", "/_worker/sandbox"]]) {
+    for (const [method, path] of [["GET", "/_worker/alarm"], ["POST", "/_worker/hibernate"], ["GET", "/_worker/sandbox"], ["GET", "/_worker/clax-shell/abcdefghjkmn"], ["POST", "/_worker/clax-shell/abcdefghjkmn/forget"]]) {
       const r = await fetch(`${w.base}${path}`, { method, headers: { authorization: "Bearer any" } });
       // Clax's own router answers: the made-up token is refused before any
       // route (401), as a real one finds no such route (404 or 405).

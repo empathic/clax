@@ -62,6 +62,19 @@
 //     round after round: once the link-off is answered, whatever the
 //     publish's own request is doing, the link viewer's next site request
 //     is refused.
+// 13. an artifact's live sockets on the app host are held by its shell
+//     object (src/shell.rs): two people's sockets are welcomed, the
+//     instance asked once per socket who its caller is
+//     (`from_shells.live`); what one's pointer sends reaches the other
+//     with no request to the instance and no message on a socket of its
+//     own; an object that lost what its
+//     sockets carried (the test route's forget, as a wake from
+//     hibernation) asks the instance once for all of them and welcomes
+//     each again; a socket that closes gives its seat back in one call; a
+//     foreign origin, and the owner's agent, are refused as the instance
+//     refuses them; a request of
+//     that path that is no upgrade is the instance's; and deleting the
+//     artifact closes its sockets 4410.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -359,6 +372,8 @@ async function run() {
     await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, onSite });
 
     // 10. An app host room socket of a session that minted no site code.
+    // 13. The live sockets, before 10 ends the owner's session.
+    await liveSockets({ mode, port, host, origin, owner, shell, ada, counted });
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
   } finally {
     await w.stop();
@@ -607,6 +622,102 @@ async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost,
     refusedEvery &&= next.status === 401;
   }
   check(refusedEvery, `${mode}: ${ROUNDS} times a link turned off while a publish runs refuses the viewer's next site request once its answer is in`, seen);
+}
+
+/** Check 13 (see the top): an artifact's live sockets on the app host
+ * are its shell object's. */
+async function liveSockets({ mode, port, host, origin, owner, shell, ada, counted }) {
+  const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide live", files: { "index.html": { content: "<h1>Tide live</h1>", encoding: "utf8" } } });
+  check(made.status === 201, `${mode}: the owner publishes a page to point at together`, made.text.slice(0, 300));
+  const aid = made.json.artifact.id;
+  // Kim: Sam signed out under 5.
+  const invite = await shell(ada, "POST", "/api/people/invites", { name: "Kim" });
+  const code = String(invite.json?.invite?.command ?? "").split("/").pop();
+  const joined = await shell(null, "POST", `/api/hosted/invites/${code}/accept`, {});
+  const kim = setCookie(joined, "clax_session");
+  const kimPid = (await shell(kim, "GET", "/api/hosted/me")).json?.person?.public_id;
+  check(joined.status === 200 && kim && kimPid, `${mode}: Kim joins and holds a session`, { status: joined.status, text: joined.text.slice(0, 300) });
+  const shared = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/shares`, { person: kimPid, access: "viewer" });
+  check(shared.status === 200, `${mode}: the owner shares ${aid} with Kim`, shared.text.slice(0, 300));
+  // A page that opens a live socket has its viewer.
+  for (const cookie of [ada, kim]) {
+    const me = await shell(cookie, "GET", "/api/viewers/me");
+    check(me.status === 200, `${mode}: a browser reads its viewer`, { status: me.status, text: me.text.slice(0, 200) });
+  }
+  const url = `ws://${host}/api/artifacts/${aid}/live`;
+  const probe = () => send(port, "GET", `/_worker/clax-shell/${aid}`, { host }).then((r) => r.json);
+  const welcomes = (s) => s.frames.filter((f) => f.t === "welcome");
+  const welcomed = (what, s, n = 1) =>
+    until(what, async () => {
+      if (s.closed()) throw new Error(`closed: ${JSON.stringify(s.closed())}`);
+      return welcomes(s).length >= n && welcomes(s).at(-1);
+    });
+  const before = await counted();
+  const hers = roomSocket(url, { origin, cookie: `clax_session=${ada}` });
+  const his = roomSocket(url, { origin, cookie: `clax_session=${kim}` });
+  const herWelcome = await welcomed("the owner's live socket is welcomed", hers);
+  const hisWelcome = await welcomed("Kim's live socket is welcomed", his);
+  check(hisWelcome.person_id === kimPid && herWelcome.person_id && herWelcome.person_id !== kimPid, `${mode}: each live socket is welcomed as its own person`, { herWelcome, hisWelcome });
+  const opened = await counted();
+  check(opened.from_shells.live - before.from_shells.live === 2, `${mode}: the instance decided each live socket's caller once`, { before: before.from_shells, after: opened.from_shells });
+  const held = await probe();
+  check(held?.sockets === 2 && held?.joined === 2, `${mode}: ${aid}'s shell object holds both live sockets`, held);
+
+  // A pointer's move reaches the other person and never the instance.
+  for (let n = 0; n < 5; n++) hers.send({ t: "cursor", version: 1, file: "index.html", anchor: { path: [0], offset: n, x: 0.5, y: 0.5 } });
+  await until("Kim's socket hears the owner's pointer", async () => his.frames.some((f) => f.t === "live" && JSON.stringify(f).includes(herWelcome.person_id)));
+  const pointed = await counted();
+  check(
+    pointed.requests === opened.requests && pointed.messages === opened.messages,
+    `${mode}: what a pointer sends reaches no request of the instance's and no socket of its own`,
+    { before: [opened.requests, opened.messages], after: [pointed.requests, pointed.messages] },
+  );
+
+  // The object lost what its sockets carried: one call decides both again.
+  const forgot = await send(port, "POST", `/_worker/clax-shell/${aid}/forget`, { host });
+  const emptied = await probe();
+  check(forgot.status === 204 && emptied?.sockets === 2 && emptied?.joined === 0, `${mode}: ${aid}'s shell object forgets what its sockets carried, the sockets kept`, { status: forgot.status, emptied });
+  hers.send({ t: "cursor", version: 1, file: "index.html", anchor: { path: [0], offset: 9, x: 0.25, y: 0.25 } });
+  await welcomed("the owner's live socket is welcomed again", hers, 2);
+  await welcomed("Kim's live socket is welcomed again", his, 2);
+  const again = await counted();
+  check(
+    again.from_shells.live_again - pointed.from_shells.live_again === 1 && again.from_shells.live === pointed.from_shells.live,
+    `${mode}: the instance decided both live sockets again in one call`,
+    { before: pointed.from_shells, after: again.from_shells },
+  );
+
+  // A socket that closes gives its seat back.
+  his.close();
+  const left = await until("the instance hears Kim's live socket closed", async () => {
+    const c = await counted();
+    return c.from_shells.live_left - again.from_shells.live_left >= 1 && c;
+  });
+  const remaining = await until("the shell object holds one socket", async () => {
+    const p = await probe();
+    return p?.sockets === 1 && p;
+  });
+  const settled = await counted();
+  check(
+    remaining.joined === 1 && settled.from_shells.live_left - again.from_shells.live_left === 1 && settled.from_shells.seats_left - again.from_shells.seats_left === 1,
+    `${mode}: a closed live socket leaves ${aid}'s shell object and gives its seat back, in one call`,
+    { remaining, before: again.from_shells, first: left.from_shells, after: settled.from_shells },
+  );
+
+  // Refused as the instance refuses it; no upgrade is the instance's.
+  const upgrade = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" };
+  const foreign = await send(port, "GET", `/api/artifacts/${aid}/live`, { host, origin: "http://evil.example", cookie: `clax_session=${ada}`, ...upgrade });
+  check(foreign.status === 403 && foreign.json?.error?.code === "forbidden_origin", `${mode}: a foreign origin's live socket is refused 403 forbidden_origin`, { status: foreign.status, text: foreign.text.slice(0, 200) });
+  const agent = await send(port, "GET", `/api/artifacts/${aid}/live`, { host, authorization: `Bearer ${TOKEN}`, "x-clax-session": "per-clax-agent", ...upgrade });
+  check(agent.status === 403 && agent.json?.error?.code === "not_for_agents", `${mode}: the owner's agent's live socket is refused 403 not_for_agents`, { status: agent.status, text: agent.text.slice(0, 200) });
+  const plain = await send(port, "GET", `/api/artifacts/${aid}/live`, { host, origin, cookie: `clax_session=${ada}` });
+  check(plain.status === 426 && plain.headers["x-clax-served-by"] === "instance", `${mode}: a live request that is no upgrade is the instance's, 426`, { status: plain.status, by: plain.headers["x-clax-served-by"], text: plain.text.slice(0, 200) });
+
+  // Deleting the artifact closes its live sockets.
+  const gone = await owner("DELETE", `/api/artifacts/${aid}`);
+  check(gone.status < 300, `${mode}: the owner deletes ${aid}`, { status: gone.status, text: gone.text.slice(0, 200) });
+  const ended = await until("the owner's live socket closes", async () => hers.closed());
+  check(ended.code === 4410, `${mode}: a deleted artifact's live sockets close 4410`, ended);
 }
 
 /** Check 10 (see the top), last, as it ends the owner's session: an app

@@ -255,7 +255,8 @@ pub struct Released {
 
 /// A held seat as a host keeps it across a restart of the process that
 /// holds the seats (a Durable Object woken from hibernation):
-/// [`Seats::kept`] and [`Seats::restore`]. Its connections are not kept.
+/// [`Seats::kept`] and [`Seats::restore`]. Of its connections only those
+/// another host holds ([`HELD_CONN`]) are kept: they outlive the restart.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeptSeat {
     #[serde(rename = "a")]
@@ -272,11 +273,20 @@ pub struct KeptSeat {
     /// The latest input, in ms.
     #[serde(rename = "t")]
     pub input_ms: i64,
+    /// The seat's connections another host holds ([`HELD_CONN`]).
+    #[serde(rename = "h", default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<String>,
 }
 
 /// The connection key a restored seat is held under until its holder's
 /// own connection takes it ([`Seats::restore`]).
 pub const RESTORED_CONN: &str = "restored:";
+
+/// The prefix of the key of a connection another host holds for the
+/// process that holds the seats (a live socket on a clax's shell object,
+/// on the hosted Worker): it stays open across a restart of that process,
+/// so a kept seat keeps it ([`KeptSeat::held`]).
+pub const HELD_CONN: &str = "live:held:";
 
 /// Every artifact's seats (see the module docs).
 #[derive(Debug, Default)]
@@ -415,6 +425,12 @@ impl Seats {
                     reserved: h.reserved,
                     guest: h.guest,
                     input_ms: h.input_ms,
+                    held: h
+                        .conns
+                        .iter()
+                        .filter(|c| c.starts_with(HELD_CONN))
+                        .cloned()
+                        .collect(),
                 })
             })
             .collect();
@@ -439,9 +455,22 @@ impl Seats {
                 reserved: k.reserved,
                 guest: k.guest,
                 input_ms: k.input_ms,
-                conns: BTreeSet::from([format!("{RESTORED_CONN}{}", k.key)]),
+                // The connections another host holds are still open; with
+                // none, the placeholder holds the seat.
+                conns: if k.held.is_empty() {
+                    BTreeSet::from([format!("{RESTORED_CONN}{}", k.key)])
+                } else {
+                    k.held.iter().cloned().collect()
+                },
             });
         }
+    }
+
+    /// Whether connection `conn` holds a seat on `aid` now.
+    pub fn holds(&self, aid: &str, conn: &str) -> bool {
+        self.books
+            .get(aid)
+            .is_some_and(|b| b.held.values().any(|h| h.conns.contains(conn)))
     }
 
     /// Connection `conn` leaves its seat on `aid`; the seat is released
@@ -597,6 +626,36 @@ impl Seats {
 #[warn(clippy::disallowed_methods)]
 mod restore_tests {
     use super::*;
+
+    #[test]
+    fn a_connection_another_host_holds_is_kept_and_holds_the_restored_seat() {
+        let mut s = Seats::new(SeatLimits::default());
+        let held = format!("{HELD_CONN}0123");
+        assert!(s.take("a", &Claim::person("p1", false), &held, 1_000));
+        assert!(s.take("a", &Claim::person("p1", false), "stream:1", 1_000));
+        let kept = s.kept();
+        assert_eq!(kept[0].held, vec![held.clone()], "the stream's is not kept");
+
+        let mut woken = Seats::new(SeatLimits::default());
+        woken.restore(&kept);
+        assert!(woken.holds("a", &held));
+        assert!(!woken.holds("a", "stream:1") && !woken.holds("b", &held));
+        // Another connection of the person's comes and goes: the seat stays.
+        assert!(woken.take("a", &Claim::person("p1", false), "stream:2", 2_000));
+        woken.leave("a", "stream:2");
+        assert!(woken.seated("a", &person_key("p1")));
+        // Its release for want of input names the held connection.
+        let idle = SeatLimits::default().idle_ms;
+        let released = woken.release_idle(2_000 + idle);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].conns, vec![held.clone()]);
+
+        // Leaving with the held connection releases a restored seat.
+        let mut left = Seats::new(SeatLimits::default());
+        left.restore(&kept);
+        assert!(left.leave("a", &held));
+        assert!(!left.seated("a", &person_key("p1")));
+    }
 
     #[test]
     fn restored_seats_stay_seated_ahead_of_newcomers_until_their_holders_return_or_idle() {

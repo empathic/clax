@@ -1,7 +1,8 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
 //! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
 //! data ([`app_data::AppDataDo`]), one per artifact serving its site
-//! ([`clax::ClaxArtifactDo`]), the web UI from Workers Static Assets,
+//! ([`clax::ClaxArtifactDo`]), one per artifact holding its live sockets
+//! ([`shell::ClaxShellDo`]), the web UI from Workers Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -11,7 +12,8 @@
 //! classifies it by its host before its path (`route`):
 //!
 //! - `/_internal/` on any host, and any request naming an internal host
-//!   ([`INSTANCE_INTERNAL`], `app_data::APP_DATA_INTERNAL`,
+//!   ([`INSTANCE_INTERNAL`], `shell::CLAX_SHELL_INTERNAL`,
+//!   `app_data::APP_DATA_INTERNAL`,
 //!   `clax::CLAX_INTERNAL`), is 404 (see
 //!   Pushes), as is any request whose `Host` names a port that is no number;
 //! - a site host, `<artifact ID>.<SITE_DOMAIN>` (`<artifact ID>.localhost`
@@ -54,6 +56,11 @@
 //!   well-formed ID) goes to its own object too, which holds its one room
 //!   hub, the site's sockets (`/_clax/api/room`) and the app host's alike
 //!   (`clax`'s App host room);
+//! - an artifact's live socket on the app host (a WebSocket upgrade of
+//!   `/api/artifacts/<ID>/live`, a well-formed ID) goes to its shell
+//!   object, which holds it and asks the instance who its caller is
+//!   (`shell`); a request of that path that is no upgrade is the
+//!   instance's;
 //! - everything else (the API, `/a/…` with its first-load data, the
 //!   stream's WebSocket) goes to the instance's object, named by
 //!   `CLAX_INSTANCE` (`default` when unset). A file the assets lack goes
@@ -129,6 +136,7 @@ mod instance;
 mod log;
 pub mod repos;
 pub mod sandbox;
+mod shell;
 mod store;
 mod web;
 pub mod web_source;
@@ -155,6 +163,7 @@ use clax_http::host::SiteHosts;
 pub use crate::app_data::AppDataDo;
 pub use crate::clax::ClaxArtifactDo;
 pub use crate::instance::InstanceDo;
+pub use crate::shell::ClaxShellDo;
 
 /// The web UI's static assets (`assets.binding` in `wrangler.jsonc`); the
 /// `ASSETS` name is the artifact assets' R2 bucket ([`repos::worker`]).
@@ -248,6 +257,28 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
             return SyncComplete::heard(to_object(&env, Some(site), req).await?);
         }
         Route::App => {}
+    }
+    // With the test routes, a shell object's own (`shell`).
+    if spike && let Some((aid, _)) = shell_test_route(&path) {
+        let stub = env
+            .durable_object(shell::CLAX_SHELL_BINDING)?
+            .get_by_name(aid.as_str())?;
+        let mut init = worker::RequestInit::new();
+        init.with_method(req.method());
+        let call = Request::new_with_init(
+            &format!("http://{}{path}", shell::CLAX_SHELL_INTERNAL),
+            &init,
+        )?;
+        return stub.fetch_with_request(call).await;
+    }
+    // An artifact's live socket is held by its shell object, which asks
+    // the instance who its caller is (`shell`); any other request of that
+    // path is the instance's to answer.
+    if let Some(aid) = app_live(&path).filter(|_| is_websocket_upgrade(&req)) {
+        let stub = env
+            .durable_object(shell::CLAX_SHELL_BINDING)?
+            .get_by_name(aid.as_str())?;
+        return stub.fetch_with_request(req).await;
     }
     // An artifact's room is one hub, in its own object: the app host's
     // socket goes there too.
@@ -475,6 +506,42 @@ pub(crate) fn app_room(path: &str) -> Option<clax_core::ArtifactId> {
     }
 }
 
+/// The artifact whose live socket on the app host `path` is,
+/// `/api/artifacts/<ID>/live` with a well-formed ID.
+pub(crate) fn app_live(path: &str) -> Option<clax_core::ArtifactId> {
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        // Decoded as the instance's router decodes it: an encoded ID is the
+        // same artifact's socket.
+        ["", "api", "artifacts", id, "live"] => clax_http::live_access::percent_decoded(id)
+            .and_then(|id| clax_core::ArtifactId::parse(&id).ok()),
+        _ => None,
+    }
+}
+
+/// Whether `req` asks to become a WebSocket (`GET` with `Upgrade:
+/// websocket`).
+pub(crate) fn is_websocket_upgrade(req: &Request) -> bool {
+    req.method() == worker::Method::Get
+        && req
+            .headers()
+            .get("upgrade")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+/// The artifact a shell object's test route names and the rest of its
+/// path: `/_worker/clax-shell/<ID>` with a well-formed ID, then nothing or
+/// `/<more>` (`shell`'s module docs).
+pub(crate) fn shell_test_route(path: &str) -> Option<(clax_core::ArtifactId, &str)> {
+    let rest = path.strip_prefix(shell::TEST_PREFIX)?;
+    let (id, more) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    Some((clax_core::ArtifactId::parse(id).ok()?, more))
+}
+
 /// The object a site host's request goes to: its artifact's own
 /// (`clax::ClaxArtifactDo`, `get_by_name(<artifact ID>)`).
 fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<worker::Stub> {
@@ -655,6 +722,7 @@ fn route<'a>(
         INSTANCE_INTERNAL,
         app_data::APP_DATA_INTERNAL,
         clax::CLAX_INTERNAL,
+        shell::CLAX_SHELL_INTERNAL,
     ];
     if path.starts_with("/_internal/")
         || url_host.is_some_and(|h| internal.contains(&h))
@@ -1327,6 +1395,51 @@ mod tests {
         );
         assert_eq!(route(first[3], Some(APP), APP, &sites, false), Route::App);
         assert_eq!(route("/mcp", Some(APP), APP, &sites, true), Route::App);
+    }
+
+    #[test]
+    fn only_an_artifacts_live_path_on_the_app_host_is_its_live_socket() {
+        assert_eq!(
+            super::app_live("/api/artifacts/abcdefghjkmn/live").map(|a| a.as_str().to_string()),
+            Some("abcdefghjkmn".to_string())
+        );
+        assert_eq!(
+            super::app_live("/api/artifacts/%61bcdefghjkmn/live").map(|a| a.as_str().to_string()),
+            Some("abcdefghjkmn".to_string()),
+            "an encoded ID is decoded as the instance's router decodes it"
+        );
+        for p in [
+            "/api/artifacts/%zzbcdefghjkmn/live",
+            "/api/artifacts/x/live",
+            "/api/artifacts//live",
+            "/api/artifacts/abcdefghjkmn/live/x",
+            "/api/artifacts/abcdefghjkmn/room",
+            "/api/live/pages",
+            "/api/artifacts/abcdefghjkmn",
+        ] {
+            assert!(super::app_live(p).is_none(), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_shell_objects_test_route_names_a_well_formed_artifact() {
+        let named = |p| super::shell_test_route(p).map(|(a, r)| (a.as_str().to_string(), r));
+        assert_eq!(
+            named("/_worker/clax-shell/abcdefghjkmn"),
+            Some(("abcdefghjkmn".to_string(), ""))
+        );
+        assert_eq!(
+            named("/_worker/clax-shell/abcdefghjkmn/forget"),
+            Some(("abcdefghjkmn".to_string(), "/forget"))
+        );
+        for p in [
+            "/_worker/clax-shell/",
+            "/_worker/clax-shell/x",
+            "/_worker/clax-shell",
+            "/_worker/requests",
+        ] {
+            assert!(super::shell_test_route(p).is_none(), "{p}");
+        }
     }
 
     #[test]

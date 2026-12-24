@@ -76,10 +76,10 @@ try {
     const r = deploy(["--public", "clax.example.com", "--site-domain", "example.run"]);
     assert.equal(r.status, 0, r.text);
     const bound = Object.fromEntries(r.config.durable_objects.bindings.map((b) => [b.name, b.class_name]));
-    assert.deepEqual(bound, { CLAX_DB: "ClaxDb", CLAX_INSTANCE_DO: "InstanceDo", REPO: "RepoDO", APP_DATA: "AppDataDo", CLAX_ARTIFACT_DO: "ClaxArtifactDo" });
+    assert.deepEqual(bound, { CLAX_DB: "ClaxDb", CLAX_INSTANCE_DO: "InstanceDo", REPO: "RepoDO", APP_DATA: "AppDataDo", CLAX_ARTIFACT_DO: "ClaxArtifactDo", CLAX_SHELL: "ClaxShellDo" });
     const migrated = r.config.migrations.flatMap((m) => m.new_sqlite_classes ?? []);
-    assert.deepEqual(migrated, ["ClaxDb", "InstanceDo", "RepoDO", "AppDataDo", "ClaxArtifactDo"]);
-    assert.equal(r.config.migrations.at(-1).tag, "v5");
+    assert.deepEqual(migrated, ["ClaxDb", "InstanceDo", "RepoDO", "AppDataDo", "ClaxArtifactDo", "ClaxShellDo"]);
+    assert.equal(r.config.migrations.at(-1).tag, "v6");
     assert.equal(r.config.vars.CLAX_PER_CLAX, undefined, "no var chooses who serves a site");
     assert.equal(r.config.vars.CLAX_PER_CLAX_BACKFILLED, undefined, "no var says every artifact has its copy");
   });

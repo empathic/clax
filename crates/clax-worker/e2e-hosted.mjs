@@ -973,14 +973,19 @@ async function main() {
     const presence = await api(origin, `/api/artifacts/${id}/presence`);
     const people = (presence.people ?? presence.presence ?? []).map((p) => p.public_id);
     check(people.includes(miaId) && people.includes(adaId), "after the wake presence still lists the owner and the guest", presence);
-    // Any pointer of the guest's the owner hears from here on came through
-    // the woken sockets.
+    // The live sockets are the artifact's shell object's, which the
+    // instance's wake leaves alone: it loses what they carried here, as its
+    // own wake from hibernation would. Any pointer of the guest's the owner
+    // hears from here on came through sockets it decided and welcomed again.
     const woken = adaLive.frames.length;
+    const forgot = await fetch(`${origin}/_worker/clax-shell/${id}/forget`, { method: "POST" });
+    check(forgot.status === 204, "the artifact's shell object forgets what its live sockets carried", forgot.status);
     await until("the woken live sockets carry pointers again", async () => {
       await wave(mia, mf);
-      return adaLive.frames.slice(woken).some((f) => f.includes(miaId) && f.includes("cursor"));
+      const since = adaLive.frames.slice(woken);
+      return since.some((f) => f.includes('"welcome"')) && since.some((f) => f.includes(miaId) && f.includes("cursor"));
     });
-    check(true, "after the wake the guest's pointer still reaches the owner");
+    check(true, "after the shell object's wake the owner's live socket is welcomed again and the guest's pointer still reaches the owner");
 
     {
       const { board, share, samRoom, adaRoom, welcomes, roomState, joined } = siteRooms;

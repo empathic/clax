@@ -67,24 +67,33 @@ export class LiveView {
   /** Cancels the wait before the next cursor may go, and whether one is due then. */
   private cursorWait: (() => void) | null = null;
   private cursorDue = false;
+  /** Whether the open socket was welcomed already. */
+  private welcomed = false;
 
   private readonly host: Host;
 
   constructor(ctl: LiveHost, state: () => ViewState, toFrame: (m: ShellToBridge) => void, make?: (url: string) => SocketLike) {
     const host: Host = this.host = { id: ctl.id, shown: s => ctl.shown(s), set: f => ctl.set(f), state, toFrame };
     this.socket = new LiveSocket(() => liveUrl(host.id), {
-      welcome: w => host.set(s => ({ live: { ...ui(s), color: w.color } })),
+      welcome: w => {
+        // A second welcome on one socket: its hub started over (the hosted
+        // Worker's object woke from hibernation). It holds none of this
+        // page's state, and will name no one who left as dropped.
+        if (this.welcomed) {
+          this.clear();
+          this.resend();
+        }
+        this.welcomed = true;
+        host.set(s => ({ live: { ...ui(s), color: w.color } }));
+      },
       batch: b => {
         host.set(s => ({ live: { ...ui(s), layer: applyBatch(ui(s).layer, b, wall()), now: wall() } }));
         this.afterChange();
       },
       opened: () => {
         // A reopened socket's daemon holds none of this page's state.
-        this.sentCursor = "";
-        this.sentOpen = undefined;
-        this.drafts.resend();
-        this.sendCursor();
-        this.sendOpen();
+        this.welcomed = false;
+        this.resend();
       },
       // A close for want of a seat (4429) reopens too: the stream's answer
       // alone makes the view a spectator, and pauses the socket.
@@ -111,6 +120,15 @@ export class LiveView {
   }
 
   /** Their pointers and drafts are stale once the socket is gone. */
+  /** Sends the page's drafts, pointer and open thread again. */
+  private resend(): void {
+    this.sentCursor = "";
+    this.sentOpen = undefined;
+    this.drafts.resend();
+    this.sendCursor();
+    this.sendOpen();
+  }
+
   private clear(): void {
     this.host.set(s => ({ live: { ...ui(s), layer: emptyLayer(), tags: [] } }));
     this.afterChange();

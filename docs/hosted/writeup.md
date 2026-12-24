@@ -74,7 +74,9 @@ agents:
   UI's entry pages and `/_clax/` files from Static Assets with the daemon's
   headers, hands `/git/…` to the repository code, and sends everything else
   (the JSON API, `/mcp`, `/a/…` with its first-load data, artifact content,
-  the WebSocket upgrades) to the instance's Durable Object. Artifact
+  the event stream's WebSocket upgrade) to the instance's Durable Object.
+  An artifact's live socket on the app host goes to that clax's shell
+  object, and its site's requests to its artifact object (below). Artifact
   content is served on a host of its own (`CONTENT_ORIGIN`), sandboxed,
   never on the app's origin.
 - **Durable Objects.** One `InstanceDo` (`src/instance.rs`) is the whole
@@ -85,9 +87,11 @@ agents:
     `ctx.storage.sql` and hands each committed transaction's chunks to
     storage in one `transactionSync`. Journals live in memory; the store
     only ever holds the database as of a committed transaction.
-  - **Hibernating WebSockets.** The event stream, the live layers and the
-    page's `room` capability are WebSockets accepted with the hibernation
-    API. Each socket's attachment carries the credentials it was opened
+  - **Hibernating WebSockets.** The event stream is a WebSocket accepted
+    with the hibernation API; so are the page's `room` capability, held by
+    each clax's `ClaxArtifactDo` (`src/clax.rs`), and the live layers, held
+    by each clax's `ClaxShellDo` (`src/shell.rs`), which both ask the
+    instance who a socket's caller is. Each socket's attachment carries the credentials it was opened
     with (never a token or a cookie), so an object woken from hibernation
     reopens each as the same caller, checked against the store again. Live
     seats and presence are kept in storage across a wake.

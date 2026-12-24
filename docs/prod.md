@@ -603,7 +603,11 @@ check keeps failing whenever clax.dev runs something other than `prod`'s
 tip. In an emergency, `wrangler rollback <version ID>` (the Cloudflare
 version a Deploy prod run's summary names) returns the Worker to an
 earlier deploy at once; the drift check then fails until the patch
-release is out.
+release is out. Cloudflare refuses a rollback across a Durable Object
+migration (a new tag in `crates/clax-worker/wrangler.jsonc`'s
+`migrations`): it reaches back only to the last deploy that added one.
+A revert on `main` keeps the migrations already deployed; removing a
+class takes a new tag with `deleted_classes`.
 
 ## Deploying from a laptop
 
