@@ -71,6 +71,15 @@ impl Exec {
         }
     }
 
+    /// The jobs the one connection has run; 0 on a pool, which keeps no
+    /// count.
+    pub(crate) fn jobs_run(&self) -> u64 {
+        match self {
+            Exec::Pool { .. } => 0,
+            Exec::Single(s) => s.jobs.load(Ordering::Relaxed),
+        }
+    }
+
     /// Sets the pool's read limit; `None` lifts it. One connection has
     /// none.
     pub(crate) fn set_read_limit(&self, limit: Option<Duration>) {
@@ -136,6 +145,8 @@ impl Job {
 /// `wasm32` a panic aborts the instance.
 pub(crate) struct Single {
     conn: Mutex<Connection>,
+    /// The jobs run on it ([`Store::jobs_run`]).
+    jobs: AtomicU64,
     /// The thread running a job on `conn`, and the job.
     running: Mutex<Option<(thread::ThreadId, Job)>>,
 }
@@ -167,6 +178,7 @@ impl Single {
     pub(crate) fn new(conn: Connection) -> Single {
         Single {
             conn: Mutex::new(conn),
+            jobs: AtomicU64::new(0),
             running: Mutex::new(None),
         }
     }
@@ -187,6 +199,7 @@ impl Single {
             });
         }
         let conn = lock(&self.conn);
+        self.jobs.fetch_add(1, Ordering::Relaxed);
         *lock(&self.running) = Some((me, job));
         Ok(Hold {
             single: self,

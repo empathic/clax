@@ -621,6 +621,13 @@ impl Store {
         self.exec.set_read_limit(None);
     }
 
+    /// The reads and writes a store on one connection ([`Store::open_on`])
+    /// has run since it was opened, for a host that watches what a request
+    /// costs it; 0 on a pool, which keeps no count.
+    pub fn jobs_run(&self) -> u64 {
+        self.exec.jobs_run()
+    }
+
     /// The current time by the store's clock, as the store writes times
     /// ([`stamp`]).
     pub fn now(&self) -> String {
