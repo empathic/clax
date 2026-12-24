@@ -35,31 +35,19 @@ const PURGED_MAKERS: &str = "SELECT g.id, e.actor, e.body
 
 impl Store {
     /// Where artifact `aid` lies relative to `person` (a viewer's public
-    /// ID; `None` is the owner).
+    /// ID; `None` is the owner) ([`super::access::ClaxAccess::reach`]).
     pub fn reach(&self, aid: &str, person: Option<&str>) -> Result<Reach> {
         self.with_read(|c| {
-            let row: Option<(Option<String>, bool)> = c
-                .prepare_cached(
-                    "SELECT a.person, m.person_revoked_at IS NOT NULL FROM artifacts a
-                       LEFT JOIN viewers m ON m.public_id = a.person
-                      WHERE a.id = ?1 AND a.deleted_at IS NULL",
-                )?
-                .query_row(params![aid], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?;
-            // `*owner` (and NULL, from before authors were required) is
-            // the owner's.
-            let row = row.map(|(maker, gone)| {
-                (
-                    clax_core::attribution::rights_person(maker.as_deref()).map(str::to_string),
-                    gone,
-                )
-            });
-            Ok(match row {
-                None | Some((_, true)) => Reach::Gone,
-                Some((None, false)) => Reach::Within,
-                Some((Some(maker), false)) if Some(maker.as_str()) == person => Reach::Within,
-                Some((Some(_), false)) => Reach::Beyond,
-            })
+            use super::access::Asker;
+            let none = clax_core::rights::Rights::default();
+            let asker = match person {
+                None => Asker::Owner { hosted: true },
+                Some(public_id) => Asker::Person {
+                    public_id,
+                    rights: &none,
+                },
+            };
+            Ok(super::access::record_in(c, aid)?.map_or(Reach::Gone, |r| r.reach(asker)))
         })
     }
 

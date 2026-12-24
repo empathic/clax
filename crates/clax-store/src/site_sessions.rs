@@ -438,22 +438,14 @@ impl Store {
     /// Whether artifact `aid`'s site is open to the world
     /// (`artifacts.site_access` is `world`); false for one that does not
     /// exist, and while its maker is revoked (their pages are taken down
-    /// until they are reinstated, `crate::reach`).
+    /// until they are reinstated, `crate::reach`)
+    /// ([`crate::access::ClaxAccess::open_to_world`]).
     ///
     /// # Errors
     /// The database's.
     pub fn site_open_to_world(&self, aid: &ArtifactId) -> Result<bool> {
         self.with_read(|c| {
-            let v: Option<String> = c
-                .query_row(
-                    "SELECT a.site_access FROM artifacts a
-                       LEFT JOIN viewers m ON m.public_id = a.person
-                      WHERE a.id = ?1 AND a.deleted_at IS NULL AND m.person_revoked_at IS NULL",
-                    params![aid.as_str()],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(v.as_deref() == Some("world"))
+            Ok(crate::access::record_in(c, aid.as_str())?.is_some_and(|r| r.open_to_world()))
         })
     }
 
