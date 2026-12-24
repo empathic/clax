@@ -8,7 +8,9 @@
   // Add people: a GitHub login (`@login`), or one of the people
   // here the daemon suggests (the owner's dialog only), at Can view, Can
   // comment or Can edit; a login no one has signed in with yet gets access
-  // at its first GitHub sign-in. The people with access, each with their
+  // at its first GitHub sign-in. Where no one signs in with GitHub (`me`'s
+  // connections) no login is taken: only the people suggested, and with none
+  // to suggest there is no Add people. The people with access, each with their
   // access and Remove. General access: Restricted (the people added alone),
   // Anyone with the link, or Public (listed on the public page too), the
   // last two at Can view or Can comment. Site: Open to the world, with the
@@ -33,7 +35,7 @@
   } from "./share-model";
 
   type Open = Extract<api.Sharing, { can_share: true }>;
-  let { id, title, initial, onClose, onComments }: { id: string; title: string; initial: Open; onClose(): void; onComments?(on: boolean): void } = $props();
+  let { id, title, initial, me = null, onClose, onComments }: { id: string; title: string; initial: Open; me?: api.HostedMe | null; onClose(): void; onComments?(on: boolean): void } = $props();
   const back = document.activeElement as HTMLElement | null;
   // svelte-ignore state_referenced_locally
   let data = $state<Open>(initial);
@@ -47,12 +49,15 @@
   let backdrop: HTMLElement | undefined = $state();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hints = $derived(chosen ? [] : suggest(query, data.suggestions, data.people));
-  const target = $derived(subject(query, chosen, data.suggestions));
+  // Offered too when who is signed in is not known: the daemon refuses a login it cannot take.
+  // Read here rather than through `connectionsOf`, which would be a chunk of its own shared with the sign-in pages'.
+  const logins = $derived(!me || (me.connections ? me.connections.some(c => c.id === "github") : !!me.github));
+  const target = $derived(subject(query, chosen, data.suggestions, logins));
   const linkAccess = $derived<api.LinkAccess>(data.link_access ?? "viewer");
 
   onMount(() => {
     const undo = backdrop ? inertOutside(backdrop) : () => {};
-    panel?.querySelector<HTMLElement>("input[name=\"who\"]")?.focus();
+    (panel?.querySelector<HTMLElement>("input[name=\"who\"]") ?? panel)?.focus();
     return () => { undo(); clearTimeout(timer); if (back?.isConnected) back.focus?.(); };
   });
 
@@ -70,7 +75,7 @@
   async function add(e: Event) {
     e.preventDefault();
     const to = target;
-    if (!to) { err = "Type a GitHub login, such as @octocat, or pick someone."; return; }
+    if (!to) { err = logins ? "Type a GitHub login, such as @octocat, or pick someone." : "Pick someone here by name."; return; }
     // Only the text sent is cleared: what is typed while the add is in flight stays.
     const sent = query;
     if (await act(() => api.share(id, to, addAccess)) && query === sent) {
@@ -139,24 +144,26 @@
       <p class="meta" id="share-comments-note" data-testid="comments-note">{data.comments ? COMMENTS_NOTE.on : COMMENTS_NOTE.off}</p>
     </div>
 
-    <form class="add" onsubmit={add} aria-label="Add people">
-      <div class="add-who">
-        <input name="who" autocomplete="off" spellcheck="false" placeholder={data.suggestions.length ? "@github-login or a name" : "@github-login"}
-          aria-label="GitHub login" value={query} oninput={e => typed(e.currentTarget.value)} />
-        {#if hints.length}
-          <ul class="hints" aria-label="Suggestions">
-            {#each hints as c (c.person)}
-              <li><button type="button" class="ghost" onclick={() => pick(c)}><span class="nm">{c.name ?? `@${c.github_login}`}</span>{#if c.github_login && c.name}<span class="lg">@{c.github_login}</span>{/if}</button></li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-      <select aria-label="Access for the person added" onchange={e => { addAccess = e.currentTarget.value as api.ShareAccess; }}>
-        {#each ACCESSES as a (a)}<option value={a} selected={a === addAccess}>{ACCESS_LABEL[a]}</option>{/each}
-      </select>
-      <button type="submit" class="primary" aria-disabled={busy || !target}>Add</button>
-    </form>
-    <p class="meta">They get access when they sign in with GitHub. Can edit also publishes new versions and resolves threads; only the owner and the maker share or delete.</p>
+    {#if logins || data.suggestions.length}
+      <form class="add" onsubmit={add} aria-label="Add people">
+        <div class="add-who">
+          <input name="who" autocomplete="off" spellcheck="false" placeholder={!logins ? "A name" : data.suggestions.length ? "@github-login or a name" : "@github-login"}
+            aria-label={logins ? "GitHub login" : "Name"} value={query} oninput={e => typed(e.currentTarget.value)} />
+          {#if hints.length}
+            <ul class="hints" aria-label="Suggestions">
+              {#each hints as c (c.person)}
+                <li><button type="button" class="ghost" onclick={() => pick(c)}><span class="nm">{c.name ?? `@${c.github_login}`}</span>{#if c.github_login && c.name}<span class="lg">@{c.github_login}</span>{/if}</button></li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+        <select aria-label="Access for the person added" onchange={e => { addAccess = e.currentTarget.value as api.ShareAccess; }}>
+          {#each ACCESSES as a (a)}<option value={a} selected={a === addAccess}>{ACCESS_LABEL[a]}</option>{/each}
+        </select>
+        <button type="submit" class="primary" aria-disabled={busy || !target}>Add</button>
+      </form>
+      <p class="meta">{logins ? "They get access when they sign in with GitHub." : "They get access at once."} Can edit also publishes new versions and resolves threads; only the owner and the maker share or delete.</p>
+    {/if}
 
     <h3>People with access</h3>
     {#if data.people.length}

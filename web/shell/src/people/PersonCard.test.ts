@@ -87,12 +87,18 @@ describe("PersonCard", () => {
     vi.stubGlobal("confirm", ask);
     const who = person({ github: null, identities: [{ connection: "bluesky", handle: "mia.bsky.social", blocked_at: null }] });
     const m = mount(PersonCard, { view: "owner", who, onChanged: vi.fn() });
-    expect(m.root.querySelector("[data-testid=identity-handle]")!.textContent).toBe("@mia.bsky.social");
+    expect(m.root.querySelector("[data-testid=identity-handle]")!.textContent).toBe("Bluesky @mia.bsky.social");
     const block = m.root.querySelector<HTMLButtonElement>('button[aria-label="Block Sam"]')!;
     expect(block.textContent).toBe("Block");
     click(block);
     await settle();
     expect(ask).toHaveBeenCalledWith(expect.stringContaining("their Bluesky account @mia.bsky.social cannot sign in or sign up again"));
+  });
+
+  it("names the connection of an identity whose handle is not known", () => {
+    const who = person({ github: null, identities: [{ connection: "bluesky", handle: null, blocked_at: null }] });
+    const m = mount(PersonCard, { view: "owner", who, onChanged: vi.fn() });
+    expect([...m.root.querySelectorAll("[data-testid=identity-handle]")].map(e => e.textContent)).toEqual(["Bluesky account"]);
   });
 
   it("reinstates a revoked person at once, and shows how much they made but never which", async () => {

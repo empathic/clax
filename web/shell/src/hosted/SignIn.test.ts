@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../test/svelte";
+import { flush, mount } from "../test/svelte";
 import { settle, stubFetch } from "../people/fixtures";
 import { nav } from "../nav";
 import SignIn from "./SignIn.svelte";
@@ -311,7 +311,7 @@ describe("sign-in by the server's connections", () => {
   const BSKY = { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true };
   const signedOutAt = async (path: string, extra: Record<string, unknown>) => {
     history.replaceState(null, "", path);
-    stubFetch({ "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, ...extra }, "GET /api/hosted/public": { artifacts: [] } });
+    stubFetch({ "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, member: false, person: null, ...extra }, "GET /api/hosted/public": { artifacts: [] } });
     const m = mount(SignIn, {});
     await settle();
     return m;
@@ -331,6 +331,7 @@ describe("sign-in by the server's connections", () => {
     expect(links[0].querySelector("svg"), "GitHub's glyph").not.toBeNull();
     expect(links[1].querySelector("svg")).toBeNull();
     expect(links[1].classList.contains("gh"), "not styled as GitHub's").toBe(false);
+    expect(links[1].classList.contains("primary"), "a busy ring drawn for the card's background, not a filled button's").toBe(false);
     expect(m.root.textContent).toContain("Sign in with your GitHub or Acme account.");
   });
 
@@ -358,8 +359,56 @@ describe("sign-in by the server's connections", () => {
     expect(document.activeElement, "the handle field is not focused first").not.toBe(input);
     submitHint(m, "  @Alice.bsky.social ");
     expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fa%2Fx%3Fy%3D1&hint=Alice.bsky.social");
-    submitHint(m, "did:plc:a+b");
+    m.unmount();
+    submitHint(await signedOutAt("/signin?next=%2Fa%2Fx%3Fy%3D1", { connections: [GH, BSKY] }), "did:plc:a+b");
     expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fa%2Fx%3Fy%3D1&hint=did%3Aplc%3Aa%2Bb");
+  });
+
+  /** The connections' controls that are busy, by test ID, and what the page says. */
+  const pending = (m: Awaited<ReturnType<typeof signedOutAt>>) => {
+    flush();
+    return [[...m.root.querySelectorAll<HTMLElement>("[data-testid$=-signin][aria-busy=true]")].map(e => e.dataset.testid), m.root.querySelector("[role=status]")!.textContent];
+  };
+  /** The page shown again from the browser's history, as it was left. */
+  const comeBack = () => { const e = new Event("pageshow"); Object.defineProperty(e, "persisted", { value: true }); window.dispatchEvent(e); };
+
+  it("a_pressed_handle_form_is_busy_says_so_and_starts_one_sign_in", async () => {
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    const m = await signedOutAt("/signin", { connections: [GH, BSKY] });
+    expect(pending(m)).toEqual([[], ""]);
+    submitHint(m, "alice.bsky.social");
+    expect(pending(m)).toEqual([["bluesky-signin"], "Signing in with Bluesky…"]);
+    expect(m.root.querySelector("[data-testid=bluesky-signin]")!.classList.contains("busy-able")).toBe(true);
+    submitHint(m, "alice.bsky.social");
+    expect(assign).toHaveBeenCalledTimes(1);
+    comeBack();
+    expect(pending(m)).toEqual([[], ""]);
+    submitHint(m, "alice.bsky.social");
+    expect(assign).toHaveBeenCalledTimes(2);
+  });
+
+  it("a_pressed_connection_link_alone_is_busy_until_the_page_comes_back_from_history", async () => {
+    const m = await signedOutAt("/signin", { connections: [GH, { id: "acme", protocol: "atproto", label: "Acme", needs_handle: false }] });
+    // Past the page's own handlers, so the press is as it would be, and jsdom follows no link.
+    const prevented: boolean[] = [];
+    const stay = (e: Event) => { prevented.push(e.defaultPrevented); e.preventDefault(); };
+    window.addEventListener("click", stay);
+    try {
+      const press = (id: string, o: MouseEventInit = {}) => m.root.querySelector(`[data-testid=${id}-signin]`)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...o }));
+      for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
+        press("github", { [key]: true });
+        expect(pending(m), `${key}: it opens elsewhere, and this page stays`).toEqual([[], ""]);
+      }
+      press("github");
+      expect(pending(m)).toEqual([["github-signin"], "Signing in with GitHub…"]);
+      prevented.length = 0;
+      press("github");
+      expect(prevented, "a second press starts nothing").toEqual([true]);
+      comeBack();
+      expect(pending(m)).toEqual([[], ""]);
+      press("acme");
+      expect(pending(m)).toEqual([["acme-signin"], "Signing in with Acme…"]);
+    } finally { window.removeEventListener("click", stay); }
   });
 
   it("another_atproto_connection_gets_no_bluesky_copy", async () => {
@@ -391,7 +440,7 @@ describe("the join page", () => {
   it("joins only by the invite's own button, whatever connections the server lists", async () => {
     history.replaceState(null, "", "/join/AB%2012");
     stubFetch({
-      "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, connections: [{ id: "github", protocol: "github", label: "GitHub", needs_handle: false }, { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true }] },
+      "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, member: false, person: null, connections: [{ id: "github", protocol: "github", label: "GitHub", needs_handle: false }, { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true }] },
       "GET /api/hosted/invites/AB%2012": { name: "Ada", expires_at: "2026-10-23T10:00:00Z" },
     });
     const m = mount(SignIn, {});

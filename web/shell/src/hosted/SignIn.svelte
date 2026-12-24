@@ -51,10 +51,11 @@
   // `./signin-boot`), and anything else is asked at mount, the card
   // showing the entry's frame's skeleton (`SIGNIN_SKELETON_HTML`,
   // `view/gallery-frame.ts`) until every answer is in. Its styles are the
-  // gallery entry's (`gallery.css`), which the frame shares. A pending
+  // gallery entry's (`gallery.css`), which the frame shares, but for the
+  // link the frame never shows (below). A pending
   // action keeps its control in place, busy (`aria-busy`, a turning ring
   // where its label was) and disabled, and says so to assistive
-  // technology; a GitHub sign-in that comes back through history is no
+  // technology; a connection's sign-in that comes back through history is no
   // longer pending.
   import { onMount, tick } from "svelte";
   import { nav } from "../nav";
@@ -103,7 +104,7 @@
   // The setup secret, from `?secret=` (which leaves the address bar at mount).
   let secret = $state(page.kind === "setup" ? new URLSearchParams(location.search).get("secret") ?? "" : "");
   let busy = $state(false);
-  // The control whose action is pending (its ring), while `busy`; a connection's link's until the page is left.
+  // The control whose action is pending (its ring), while `busy`; a connection's until the page is left.
   let pressed = $state<string | null>(null);
   let err = $state<string | null>(null);
   const msg = refusal;
@@ -114,6 +115,8 @@
   /** Starts a sign-in with `c` from its handle form, returning to `to`. */
   function startWith(e: Event, c: api.Connection, to: string | null) {
     e.preventDefault();
+    if (pressed === via(c)) return;
+    pressed = via(c);
     nav.assign(signInHref(c, to, hints[c.id]));
   }
 
@@ -185,7 +188,7 @@
     busy = true; pressed = "signout";
     try { await forgetThenSignOut(api.signOut); me = await api.me(); } catch (x) { err = msg(x); } finally { busy = false; pressed = null; }
   }
-  // A connection's link leaves the page: pending until it does, and no
+  // A connection's link or form leaves the page: pending until it does, and no
   // longer when the page comes back from history.
   const via = (c: api.Connection) => `via:${c.id}`;
   const leaving = (e: MouseEvent, c: api.Connection) => {
@@ -198,7 +201,7 @@
   const SAYS: Record<string, string> = { setup: "Setting up…", join: "Joining…", signin: "Signing in…", continue: "Looking up the code…", approve: "Approving…", deny: "Denying…", signout: "Signing out…" };
   const says = $derived.by(() => {
     if (!pressed) return "";
-    const c = connections.find(c => via(c) === pressed);
+    const c = connections.find(x => via(x) === pressed);
     return c ? `Signing in with ${c.label}…` : SAYS[pressed] ?? "";
   });
 
@@ -358,13 +361,13 @@
           <label class="field">{c.label} handle{c.protocol === "atproto" ? " or DID" : ""} (optional)
             <input name="hint" type="text" aria-describedby={c.id === "bluesky" ? `signin-hint-${c.id}` : undefined} autocomplete="username" autocapitalize="off" spellcheck="false" placeholder={c.id === "bluesky" ? "you.bsky.social" : ""}
               value={hints[c.id] ?? ""} oninput={e => { hints[c.id] = e.currentTarget.value; }} /></label>
-          <button class="primary via" type="submit" data-testid="{c.id}-signin">Continue with {c.label}</button>
+          <button class="primary via busy-able" type="submit" data-testid="{c.id}-signin" aria-busy={pressed === via(c)}>Continue with {c.label}</button>
           {#if c.id === "bluesky"}<p class="hint" id="signin-hint-{c.id}">Left empty, you choose your account at bsky.social.</p>{/if}
         </form>
       {:else if c.protocol === "github"}
         <a class="gh primary busy-able" href={signInHref(c, to)} data-testid="{c.id}-signin" aria-busy={pressed === via(c)} onclick={e => leaving(e, c)}><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Sign in with {c.label}</a>
       {:else}
-        <a class="conn primary busy-able" href={signInHref(c, to)} data-testid="{c.id}-signin" aria-busy={pressed === via(c)} onclick={e => leaving(e, c)}>Sign in with {c.label}</a>
+        <a class="conn busy-able" href={signInHref(c, to)} data-testid="{c.id}-signin" aria-busy={pressed === via(c)} onclick={e => leaving(e, c)}>Sign in with {c.label}</a>
       {/if}
     {/each}
   {/snippet}
@@ -382,3 +385,10 @@
   <footer class="silegal">{#if ready}{#if legal}<a href={legal.terms_url}>Terms of Service</a>{" · "}<a href={legal.privacy_url}>Privacy Policy</a>{" · "}{/if}<a href="https://github.com/empathic/clax" target="_blank" rel="noopener">Source on GitHub</a>{/if}</footer>
 </main>
 
+<!-- A connection's link that is not GitHub's, shaped as GitHub's (`a.gh`, gallery.css) on the card's own
+     background: the frame shows none, so its look loads with this page. -->
+<style>
+  :global(.signin a.conn) { align-self: flex-start; display: inline-flex; align-items: center; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); color: var(--fg); font-weight: 600; font-size: 15px; text-decoration: none; min-height: 44px; box-sizing: border-box; }
+  :global(.signin a.conn:hover) { opacity: .9; }
+  :global(.signin a.conn:focus-visible) { outline: 2px solid var(--fg); outline-offset: 2px; }
+</style>

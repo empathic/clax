@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Connection, HostedMe } from "./api";
 import { connectionsOf, GITHUB, handleHint, labelList, signInHref } from "./connections";
 
-const base: HostedMe = { origin: "https://clax.example", setup_open: false, signed_in: false, person: null };
+const base: HostedMe = { origin: "https://clax.example", setup_open: false, signed_in: false, member: false, person: null };
 const bluesky: Connection = { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true };
 
 describe("the connections a server offers", () => {

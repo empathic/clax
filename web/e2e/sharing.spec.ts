@@ -68,8 +68,10 @@ async function shots(p: Page, name: string) {
 test("the owner shares one artifact with one person and a login, shares it by link with no public listing, and a signed-out browser opens the link", async ({ browser }) => {
   const port = await freePort();
   const origin = `http://localhost:${port}`;
-  const config = `${NO_KEY_CONFIG}[hosted]\npublic_origin = "${origin}"\nsetup_secret_env = "CLAX_E2E_SETUP_SECRET"\n`;
-  const d = await startDaemon({ config, port, env: { CLAX_E2E_SETUP_SECRET: SECRET } });
+  const config = `${NO_KEY_CONFIG}[hosted]\npublic_origin = "${origin}"\nsetup_secret_env = "CLAX_E2E_SETUP_SECRET"\n`
+    // A login is taken only where people sign in with GitHub; no one does here, so nothing reaches it.
+    + `github_client_id = "e2e"\ngithub_client_secret_env = "CLAX_E2E_GH_SECRET"\n`;
+  const d = await startDaemon({ config, port, env: { CLAX_E2E_SETUP_SECRET: SECRET, CLAX_E2E_GH_SECRET: "e2e" } });
   test.skip(d.port !== port, `the daemon took port ${d.port}, not ${port}`);
   try {
     const { artifact } = await publish(d.base, d.token, "Launch plan", { "index.html": "<title>Launch plan</title><h1>Launch plan</h1><p>Draft</p>" });

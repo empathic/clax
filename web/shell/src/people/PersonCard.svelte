@@ -58,7 +58,8 @@
   // names them: "GitHub account @octo", "Bluesky account @mia.bsky.social".
   const LABELS: Record<string, string> = { github: "GitHub", bluesky: "Bluesky" };
   const ids = $derived(who.identities ?? (who.github ? [{ connection: "github", handle: who.github.login, blocked_at: who.github.blocked_at }] : []));
-  const others = $derived(ids.filter(i => i.connection !== "github" && i.handle));
+  // GitHub's shows as a link to its account; every other names its connection, whose handle it may not know.
+  const others = $derived(ids.filter(i => i.connection !== "github"));
   const accounts = $derived(ids.map(i => `${LABELS[i.connection] ?? i.connection} account${i.handle ? ` @${i.handle}` : ""}`).join(" and "));
   const yours = $derived(ofYours ?? []);
   const wait = $derived(waiting ?? []);
@@ -152,7 +153,7 @@
   <header>
     <h3 tabindex="-1">{name}{#if view === "self" && who.display_name}<span class="you">{" (you)"}</span>{/if}</h3>
     {#if who.github}<a class="ghlogin" href="https://github.com/{encodeURIComponent(who.github.login)}" rel="noopener noreferrer" target="_blank" data-testid="github-login">@{who.github.login}</a>{/if}
-    {#each others as i (i.connection)}<span class="ghlogin" title="{LABELS[i.connection] ?? i.connection}" data-testid="identity-handle">@{i.handle}</span>{/each}
+    {#each others as i (i.connection)}<span class="ghlogin" data-testid="identity-handle">{LABELS[i.connection] ?? i.connection} {i.handle ? `@${i.handle}` : "account"}</span>{/each}
     {#if who.revoked_at}<span class="meta">revoked {who.revoked_at.slice(0, 10)}</span>{/if}
     <span class="sp"></span>
     {#if who.revoked_at}
