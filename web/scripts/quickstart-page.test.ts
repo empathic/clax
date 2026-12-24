@@ -118,6 +118,36 @@ describe("the quickstart's sign-in links", () => {
     history.replaceState(null, "", "/");
   });
 
+  it("follow_the_connections_the_landing_pages_clax_offers", async () => {
+    const GH = { id: "github", protocol: "github", label: "GitHub", needs_handle: false };
+    const BSKY = { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true };
+    const box = () => document.querySelector('[data-id="signin"]') as HTMLElement;
+    const landing = async (me: unknown) => {
+      localStorage.clear();
+      vi.stubGlobal("fetch", async () => ({ ok: true, json: async () => me }));
+      loadBare();
+      box().click();
+      await settle();
+    };
+    for (const [what, me] of [["GitHub alone", { github: true, connections: [GH], legal: null }], ["an older server's github: true", { github: true, legal: null }]] as const) {
+      await landing(me);
+      const links = signInLinks();
+      expect(links.map((a) => [a.textContent, a.getAttribute("href")]), what).toEqual(Array(2).fill(["Sign in with GitHub", `${location.origin}/auth/github?next=/start/`]));
+      expect(links.every((a) => a.querySelector("svg")), what).toBe(true);
+      expect(box().querySelector(".s")!.textContent, what).toBe("With your GitHub account");
+      expect(document.getElementById("p-body")!.textContent, what).toContain("You go to GitHub to sign in, then land on your own copy of this page.");
+    }
+    for (const [what, me] of [["Bluesky alone", { github: false, connections: [BSKY], legal: null }], ["GitHub and Bluesky", { github: true, connections: [GH, BSKY], legal: null }], ["no connection", { github: false, connections: [], legal: null }]] as const) {
+      await landing(me);
+      const links = signInLinks();
+      expect(links.map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target")]), what).toEqual(Array(2).fill(["Sign in", `${location.origin}/signin?next=/start/`, "_top"]));
+      expect(box().textContent, what).not.toMatch(/GitHub|Bluesky/);
+      expect(document.getElementById("p-body")!.textContent, what).not.toMatch(/GitHub|Bluesky/);
+      expect(document.getElementById("p-body")!.textContent, what).toContain("You choose how to sign in, then land on your own copy of this page.");
+    }
+    history.replaceState(null, "", "/");
+  });
+
   it("open_clax_dev_in_a_new_tab_from_an_artifact", async () => {
     load(at("https://clax.dev"));
     await settle();

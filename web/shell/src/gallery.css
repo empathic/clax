@@ -154,10 +154,9 @@ html:not([data-auth="landing"]) .gbar a.lgo { display: none; }
 .signin .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .signin a { color: var(--fg); }
 .signin .err { color: var(--danger); font-size: 13.5px; }
-.signin a.gh, .signin a.conn { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: var(--radius-sm); background: var(--fg); color: var(--bg); font-weight: 600; font-size: 15px; text-decoration: none; min-height: 44px; box-sizing: border-box; }
-.signin a.conn { background: var(--card); color: var(--fg); border: 1px solid var(--border); }
-.signin a.gh:hover, .signin a.conn:hover { opacity: .9; }
-.signin a.gh:focus-visible, .signin a.conn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.signin a.gh { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: var(--radius-sm); background: var(--fg); color: var(--bg); font-weight: 600; font-size: 15px; text-decoration: none; min-height: 44px; box-sizing: border-box; }
+.signin a.gh:hover { opacity: .9; }
+.signin a.gh:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .signin .pub { margin-top: 16px; }
 .signin .pub h2 { font-size: 17px; }
 .signin .pub ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }

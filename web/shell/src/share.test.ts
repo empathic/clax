@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { settled } from "./test/settled";
 import { flush, mount } from "./test/svelte";
-import type { Share as ShareRow, Sharing } from "./hosted/api";
+import type { Connection, HostedMe, Share as ShareRow, Sharing } from "./hosted/api";
 import Share from "./ui/Share.svelte";
 import ShareDialog from "./ui/ShareDialog.svelte";
 import { shareOpen } from "./ui/more-menu.svelte";
@@ -105,6 +105,17 @@ describe("Share", () => {
     expect(shareOpen.current).toBeNull();
   });
 
+  it("opens the dialog with the connections its Clax offers", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url === "/api/hosted/me"
+      ? { origin: "https://clax.test", setup_open: false, signed_in: true, member: true, person: null, github: false, connections: [{ id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true }] }
+      : open()))));
+    const m = mount(Share, { id: ID, title: "Plan" });
+    flush(() => m.root.querySelector<HTMLButtonElement>("button.share")!.click());
+    const dialog = await until(() => document.querySelector("[role=dialog]"));
+    expect(dialog.querySelector<HTMLInputElement>("input[name=who]")!.placeholder).toBe("A name");
+    m.unmount();
+  });
+
   it("shows Share to a sharer, offers the more menu's item, and opens the dialog", async () => {
     serve({ sharing: open() });
     const m = mount(Share, { id: ID, title: "Plan" });
@@ -125,6 +136,46 @@ describe("Share", () => {
 });
 
 describe("Share dialog", () => {
+  const GH: Connection = { id: "github", protocol: "github", label: "GitHub", needs_handle: false };
+  const BSKY: Connection = { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true };
+  const offering = (connections: Connection[]): HostedMe => ({ origin: "https://clax.test", setup_open: false, signed_in: true, member: true, person: null, connections });
+
+  it("offers no GitHub login where no one signs in with GitHub: only the people here, and no add with none to suggest", async () => {
+    const sent = serve({ sharing: open() });
+    const m = mount(ShareDialog, { id: ID, title: "Plan", initial: open(), me: offering([BSKY]), onClose: vi.fn() });
+    const who = m.root.querySelector<HTMLInputElement>("input[name=who]")!;
+    expect([who.placeholder, who.getAttribute("aria-label")]).toEqual(["A name", "Name"]);
+    expect(m.root.textContent).not.toContain("GitHub");
+    const form = m.root.querySelector<HTMLFormElement>("form.add")!;
+    const add = (v: string) => { flush(() => { who.value = v; who.dispatchEvent(new Event("input", { bubbles: true })); }); flush(() => form.requestSubmit()); };
+    add("@octo");
+    expect(m.root.querySelector("[role=alert]")!.textContent).toBe("Pick someone here by name.");
+    expect(sent).toEqual([]);
+    add("Mia Chen");
+    await until(() => sent.length === 1);
+    expect(sent[0].body).toEqual({ person: "u_mia", access: "viewer" });
+    m.unmount();
+    // A maker who is not the owner is suggested no one.
+    const none = mount(ShareDialog, { id: ID, title: "Plan", initial: open({ people: [], suggestions: [] }), me: offering([BSKY]), onClose: vi.fn() });
+    expect(none.root.querySelector("form.add")).toBeNull();
+    expect(none.root.textContent).not.toContain("GitHub");
+    expect(document.activeElement, "focus starts in the dialog").toBe(none.root.querySelector("[role=dialog]"));
+    none.unmount();
+  });
+
+  it("offers the GitHub login where the Clax offers GitHub, and shows the daemon's refusal of one", async () => {
+    const message = "No one signs in here with GitHub.";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "github_sign_in_off", message } }), { status: 409 })));
+    const m = mount(ShareDialog, { id: ID, title: "Plan", initial: open(), me: offering([GH, BSKY]), onClose: vi.fn() });
+    const who = m.root.querySelector<HTMLInputElement>("input[name=who]")!;
+    expect([who.placeholder, who.getAttribute("aria-label")]).toEqual(["@github-login or a name", "GitHub login"]);
+    expect(m.root.textContent).toContain("They get access when they sign in with GitHub.");
+    flush(() => { who.value = "@octo"; who.dispatchEvent(new Event("input", { bubbles: true })); });
+    flush(() => m.root.querySelector<HTMLFormElement>("form.add")!.requestSubmit());
+    expect((await until(() => m.root.querySelector("[role=alert]"))).textContent).toBe(message);
+    m.unmount();
+  });
+
   it("keeps what is typed while an add is in flight, clearing only the text it sent", async () => {
     let release = () => {};
     const gate = new Promise<void>(r => { release = r; });

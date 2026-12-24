@@ -86,15 +86,17 @@ async function fakeGitHub(login = "octo"): Promise<{ base: string; server: Serve
 type Site = { d: Daemon; origin: string; gh: { base: string; server: Server }; stop(): Promise<void> };
 
 /** A hosted daemon with GitHub sign-in (`fakeGitHub`), the bundled Terms
- * and Privacy Policy (`legal`), the public gallery and the landing page;
+ * and Privacy Policy (`legal`), the public gallery and the landing page,
+ * and Bluesky sign-in with `bluesky`;
  * `home` starts it on a home kept from an earlier one. */
-async function site(o: { legal?: boolean; home?: string; gh?: { base: string; server: Server } } = {}): Promise<Site> {
+async function site(o: { legal?: boolean; bluesky?: boolean; home?: string; gh?: { base: string; server: Server } } = {}): Promise<Site> {
   const gh = o.gh ?? await fakeGitHub();
   const port = await freePort();
   const origin = `http://localhost:${port}`;
   const config = `${NO_KEY_CONFIG}[hosted]\npublic_origin = "${origin}"\nsetup_secret_env = "CLAX_E2E_SETUP_SECRET"\npublic_gallery = true\n`
     + `github_client_id = "e2e"\ngithub_client_secret_env = "CLAX_E2E_GH_SECRET"\ngithub_oauth_base = "${gh.base}"\ngithub_api_base = "${gh.base}"\n`
-    + (o.legal === false ? "" : 'legal = "bundled"\n');
+    + (o.legal === false ? "" : 'legal = "bundled"\n')
+    + (o.bluesky ? "[hosted.bluesky]\nenabled = true\n" : "");
   const d = await startDaemon({ config, port, home: o.home, env: { CLAX_E2E_SETUP_SECRET: SECRET, CLAX_E2E_GH_SECRET: "e2e", CLAX_GALLERY__QUICKSTART: "true" } });
   test.skip(d.port !== port, `the daemon took port ${d.port}, not ${port}: its public origin would not match`);
   return { d, origin, gh, stop: async () => { await d.stop({ keepHome: !!o.home }); if (!o.gh) gh.server.close(); } };
@@ -269,6 +271,28 @@ for (const [form, size] of FORMS) {
             await judge(page, v, what);
             if (what === "the landing page, from /") expect.soft(v.documents, what).toEqual(["303 / -> /start/", "200 /start/"]);
             else expect.soft(v.documents.length, `${what}: ${v.documents.join(", ")}`).toBe(1);
+            await page.close();
+          }
+        } finally {
+          await s.stop();
+        }
+      });
+
+      test("with Bluesky's sign-in offered beside GitHub's, the signed-out sign-in pages' first frame is their frame, and nothing on them moves or is written twice", async ({ browser }) => {
+        const s = await site({ bluesky: true });
+        try {
+          const ada = await owner(browser, s, use);
+          // The public gallery's list is under the card, which the handle form makes longer.
+          const sid = await registerSession(s.d.base, s.d.token, "claude", "smooth");
+          const aid = (await publishAs(s.d.base, s.d.token, sid.id, "Public roadmap", { "index.html": "<h1>Roadmap</h1>" })).artifact.id;
+          expect((await call(ada, s.origin, `/api/hosted/artifacts/${aid}/link`, "PUT", { access: "viewer", listed: true })).status).toBe(200);
+          const both = ["github-signin", "bluesky-signin", "legal-notice"].map(id => `!!document.querySelector("[data-testid=${id}]")`).join(" && ");
+          for (const [what, path, done] of [
+            ["/signin, signed out", "/signin", settled(`${both} && !!document.querySelector("${CARD}.pub li")`)],
+            ["/device, signed out", "/device", settled(both)],
+          ]) {
+            const page = await (await context(browser, use)).newPage();
+            await judge(page, await visit(page, `${s.origin}${path}`, done), what);
             await page.close();
           }
         } finally {
