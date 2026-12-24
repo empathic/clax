@@ -820,7 +820,8 @@ pub async fn revoke_person(
 
 /// `POST /api/people/<public_id>/reinstate` (a hosted daemon's owner, in a
 /// browser or by hand) → `{person}`: un-revokes a revoked person. What they made is
-/// served again, as it was, and their GitHub account may sign in again;
+/// served again, as it was, and the identities they sign in with (GitHub,
+/// Bluesky) may sign in again;
 /// they sign in themselves, as nothing is handed out, and their machines
 /// stay disconnected. Recorded as `person.reinstate`. 403 `forbidden` for
 /// anyone but the owner, `not_for_agents` for agents; 404 for an unknown

@@ -62,6 +62,38 @@ async fn discovery_names_a_hosted_instance_and_its_device_sign_in() {
     assert!(v.get("site_domain").is_none(), "{v}");
 }
 
+/// `sign_in` names each connection the instance offers, in its order,
+/// between the ways every hosted Clax has.
+#[tokio::test]
+async fn discovery_names_every_connection_a_hosted_instance_offers() {
+    use clax_http::connections::{Connection, bluesky::Bluesky, github::GitHub};
+    let github = || -> Arc<dyn Connection> {
+        Arc::new(GitHub::new("the-client", "the-client-secret", None, None).unwrap())
+    };
+    let bluesky = || -> Arc<dyn Connection> { Arc::new(Bluesky::native()) };
+    for (offered, ids) in [
+        (vec![], vec![]),
+        (vec![github()], vec!["github"]),
+        (vec![bluesky()], vec!["bluesky"]),
+        (vec![github(), bluesky()], vec!["github", "bluesky"]),
+    ] {
+        let clock = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
+        let ts = TestServer::spawn_hosted_with(clock, None, |s| {
+            let mut h = Arc::try_unwrap(s.hosted.take().unwrap()).ok().unwrap();
+            for c in offered {
+                h = h.with_connection(c);
+            }
+            s.hosted = Some(Arc::new(h));
+        })
+        .await;
+        let mut want = vec!["invite", "sign_in_link", "device"];
+        want.extend(ids);
+        want.push("reporter_token");
+        let v = discovery(&ts).await;
+        assert_eq!(v["sign_in"], json!(want), "{v}");
+    }
+}
+
 #[tokio::test]
 async fn discovery_of_a_local_daemon_offers_no_device_sign_in() {
     let ts = TestServer::spawn().await;

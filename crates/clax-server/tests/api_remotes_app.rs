@@ -629,7 +629,7 @@ async fn link_without_push_then_app_push_bases_on_it() {
 
 #[tokio::test]
 async fn proxies_forward_head_bundle_files_sharing_apps() {
-    let public = Public::new().await;
+    let mut public = Public::new().await;
     let local = TestServer::spawn().await;
     let rid = connect_app(&local, &public).await["id"]
         .as_str()
@@ -645,6 +645,9 @@ async fn proxies_forward_head_bundle_files_sharing_apps() {
     let (s, v) = publish(&local, &aid, 1).await;
     assert_eq!(s, 200, "{v}");
     let raid = raid_of(&v);
+    let owner = public.cookie.clone();
+    let sam = public.become_person("Sam").await;
+    public.cookie = owner;
     let content = content_hash(&local, &aid, 1);
     let (s, v) = put_bundle(&local, &aid, &rid, 1, b"zip", 1, &content).await;
     assert_eq!(s, 201, "{v}");
@@ -728,7 +731,7 @@ async fn proxies_forward_head_bundle_files_sharing_apps() {
     assert_eq!((s, v["comments"].as_bool()), (200, Some(true)), "{v}");
     let (s, v) = put(
         format!("{copy}/sharing/shares"),
-        json!({"github_login": "octocat", "access": "editor"}),
+        json!({"person": sam, "access": "editor"}),
     )
     .await;
     assert_eq!(s, 200, "{v}");
@@ -740,7 +743,7 @@ async fn proxies_forward_head_bundle_files_sharing_apps() {
         (Some("link"), Some(true)),
         "{sharing}"
     );
-    assert_eq!(sharing["people"][0]["github_login"], "octocat", "{sharing}");
+    assert_eq!(sharing["people"][0]["person"], sam, "{sharing}");
     let (s, v) = local_req(
         &local,
         reqwest::Method::DELETE,

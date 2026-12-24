@@ -418,10 +418,11 @@ fn maker_of(st: &Store, qid: &str) -> clax_core::Result<String> {
 
 /// Whether people sign in here with GitHub: a hosted Clax with GitHub
 /// sign-in set up ([`clax_http::hosted::Hosted::connections`]). Only there can
-/// a GitHub login added to a queue ever become a member, so it is both
-/// the members listing's `github_logins` and what [`add_member`] asks
-/// before keeping an invite.
-fn github_sign_in(s: &AppState) -> bool {
+/// a GitHub login added to a queue ever become a member, or one an
+/// artifact is shared with ever open it, so it is the members listing's
+/// `github_logins` and what [`add_member`] and the sharing routes
+/// (`crate::hosted`) ask before keeping either.
+pub(crate) fn github_sign_in(s: &AppState) -> bool {
     s.hosted
         .as_ref()
         .is_some_and(|h| h.connections.get(clax_store::identities::GITHUB).is_some())

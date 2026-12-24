@@ -4,6 +4,7 @@
 //! only what they made; a blocked account and a forged state are refused;
 //! sign-ups are rate limited and members' artifacts capped.
 
+use crate::common::hop_target;
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
@@ -766,6 +767,10 @@ async fn a_github_sign_in_returns_to_a_safe_next_and_nowhere_else() {
         ("javascript:alert(1)", "/"),
         ("evil.example", "/"),
         ("/caf\u{e9}", "/"),
+        // Nor to a route that starts a sign-in: this page's own
+        // navigation there would pass for the person's.
+        ("/auth/bluesky?hint=mallory.test", "/"),
+        ("/a/../auth/blue%73ky?hint=mallory.test", "/"),
         ("", "/"),
     ];
     // One account, new at the first sign-in and known after.
@@ -789,45 +794,6 @@ async fn a_github_sign_in_returns_to_a_safe_next_and_nowhere_else() {
         assert!(cookie_of(&res, "clax_session").is_some(), "{next:?}");
         assert_eq!(hop_target(res).await, want, "{next:?}");
     }
-}
-
-/// Where a sign-in's answer goes on to: the page that goes there itself, as
-/// a same-origin navigation (`clax_server::connections::hop_page`), with the
-/// path in its `data-next`, its script and its refresh alike.
-async fn hop_target(res: reqwest::Response) -> String {
-    assert!(
-        res.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/html")
-    );
-    assert_eq!(res.headers()["x-frame-options"], "DENY");
-    assert_eq!(res.headers()["cache-control"], "no-store");
-    let html = res.text().await.unwrap();
-    let at = html.find("data-next=\"").expect("data-next") + "data-next=\"".len();
-    let next = &html[at..at + html[at..].find('"').unwrap()];
-    assert!(
-        html.contains(&format!("content=\"0;url={next}\"")),
-        "{html}"
-    );
-    let unescaped = next
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">");
-    assert!(
-        html.contains(&format!(
-            "location.replace({})",
-            serde_json::to_string(&unescaped)
-                .unwrap()
-                .replace('<', "\\u003c")
-                .replace('>', "\\u003e")
-                .replace('&', "\\u0026")
-        )),
-        "{html}"
-    );
-    unescaped
 }
 
 /// `/auth/{connection}` and its callback dispatch through the connections
@@ -868,9 +834,29 @@ async fn sign_in_dispatches_to_the_connections_offered_and_me_lists_them() {
     for attr in ["Path=/", "Max-Age=600", "HttpOnly", "SameSite=Lax"] {
         assert!(set.contains(attr), "{attr} in {set}");
     }
-    // A hint means nothing to a connection that takes none.
-    let (_, flow) = site.start_at("/auth/github?hint=Someone").await;
-    assert!(!flow.contains("Someone") && !flow.contains("someone"));
+    // A hint means nothing to a connection that takes none: GitHub is sent
+    // what it is sent without one.
+    let res = site
+        .get("/auth/github?hint=Someone", None)
+        .send()
+        .await
+        .unwrap();
+    let to = url::Url::parse(res.headers()[LOCATION].to_str().unwrap()).unwrap();
+    let mut names: Vec<_> = to.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "allow_signup",
+            "client_id",
+            "code_challenge",
+            "code_challenge_method",
+            "redirect_uri",
+            "scope",
+            "state"
+        ]
+    );
+    assert!(!to.as_str().to_lowercase().contains("someone"), "{to}");
 }
 
 /// A hosted daemon with no connection lists none, and offers no GitHub.
@@ -953,4 +939,103 @@ async fn a_next_too_long_for_the_flow_cookie_signs_in_toward_home() {
         .unwrap();
     assert_eq!(res.status(), 200);
     assert_eq!(hop_target(res).await, "/");
+}
+
+/// A sign-in from a browser that already holds a session ends that session
+/// and says so, so what was made from it ends too; other browsers' stay.
+#[tokio::test]
+async fn a_sign_in_ends_the_session_the_browser_held() {
+    let site = Site::new(200).await;
+    site.account(2, "grace", None);
+    site.account(3, "ada", None);
+    let elsewhere = site.sign_in(2).await.unwrap();
+    let held = site.sign_in(2).await.unwrap();
+    let mut events = site.ts.events.subscribe();
+    site.clock.advance(60);
+    let (state, flow) = site.start().await;
+    let res = site
+        .get(
+            &format!("/auth/github/callback?code=code-3&state={state}"),
+            Some(&format!("{flow}; {held}")),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let ada = format!("clax_session={}", cookie_of(&res, "clax_session").unwrap());
+    assert_eq!(site.me(&held).await["signed_in"], false);
+    assert_eq!(site.me(&elsewhere).await["signed_in"], true);
+    assert_eq!(site.me(&ada).await["signed_in"], true);
+    assert_ne!(pid_of(&site, &ada).await, pid_of(&site, &elsewhere).await);
+    let ended = clax_core::events::AccessOf::Browser(clax_core::secret::sha256_hex(
+        held.strip_prefix("clax_session=").unwrap(),
+    ));
+    let mut announced = false;
+    while let Ok(e) = events.try_recv() {
+        if let clax_core::Event::Access {
+            artifact_id: None,
+            of,
+        } = e.event
+        {
+            announced |= of.contains(&ended);
+        }
+    }
+    assert!(announced, "the ended session was announced");
+}
+
+/// A sign-in the store cannot finish, whether it fails looking the identity
+/// up or writing it, answers the failure page with a way to try again.
+#[tokio::test]
+async fn a_sign_in_the_store_fails_answers_the_failure_page() {
+    let site = Site::new(200).await;
+    site.account(2, "grace", None);
+    let db = rusqlite::Connection::open(site.ts.home.db_path()).unwrap();
+    for (breaks, mends) in [
+        (
+            "ALTER TABLE identities RENAME TO identities_away",
+            "ALTER TABLE identities_away RENAME TO identities",
+        ),
+        (
+            "CREATE TRIGGER no_identity BEFORE INSERT ON identities
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+            "DROP TRIGGER no_identity",
+        ),
+    ] {
+        site.clock.advance(60);
+        let (state, flow) = site.start_at("/auth/github?next=%2Fa%2Fx").await;
+        db.execute_batch(breaks).unwrap();
+        let res = site
+            .get(
+                &format!("/auth/github/callback?code=code-2&state={state}"),
+                Some(&flow),
+            )
+            .send()
+            .await
+            .unwrap();
+        db.execute_batch(mends).unwrap();
+        assert_eq!(res.status(), 500, "{breaks}");
+        assert!(cookie_of(&res, "clax_session").is_none(), "{breaks}");
+        assert!(
+            res.headers()
+                .get_all(SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .any(|c| c.starts_with("clax_flow_github=;") && c.contains("Max-Age=0")),
+            "the flow cookie is cleared: {breaks}"
+        );
+        assert!(
+            res.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html"),
+            "{breaks}"
+        );
+        let page = res.text().await.unwrap();
+        assert!(page.contains("This sign-in could not finish."), "{page}");
+        assert!(
+            page.contains("<a href=\"/auth/github?next=%2Fa%2Fx\">Sign in again with GitHub</a>"),
+            "{page}"
+        );
+    }
+    site.sign_in(2).await.unwrap();
 }

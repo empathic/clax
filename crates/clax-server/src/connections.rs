@@ -10,17 +10,26 @@
 //!   ([`clax_http::connections::Flow`]: `HttpOnly`, `SameSite=Lax`, ten
 //!   minutes, MACed with a key of the daemon token's): `next`, a path on
 //!   the public origin ([`clax_http::site_access::safe_next`]: anything
-//!   else is `/`) and the connection's own state; and redirects to the provider. `hint`, for a connection whose sign-in
+//!   else is `/`, and so is a path that would start a sign-in,
+//!   [`starts_sign_in`]) and the connection's own state; and redirects to the provider. `hint`, for a connection whose sign-in
 //!   starts from a handle, is trimmed and lowercased (a DID is kept as it
 //!   is), and ignored by any other.
+//! - A connection whose sign-in starts from a handle lets the caller name
+//!   the account, and so its provider, which may approve at once with no
+//!   one asked. Its start is therefore the daemon's own pages' or the
+//!   person's (a typed address): one that a page of another site or origin
+//!   began ([`clax_http::caller::Initiator::elsewhere`]) starts no flow,
+//!   sets no cookie and fetches nothing, and goes to `/signin?next=<next>`,
+//!   where the person types the handle and presses the button. Otherwise
+//!   any page could sign its visitor's browser in as the page author's
+//!   account (login CSRF).
 //! - The callback opens the flow cookie, has the connection verify the
 //!   callback ([`clax_http::connections::Connection::finish`]), and signs
 //!   the browser in with the identity ([`clax_store::Store::sign_in_identity`]),
 //!   under the daemon's owner designation: the owner's account when the
 //!   identity is the designated owner's, its account when known, else a
 //!   new member's account (sign-up is free through every connection).
-//!   A sign-in ends the browser's session before (the click on "Sign in
-//!   with …" is the confirmation), and the browser goes to `next` by a
+//!   A sign-in ends the browser's session before, and the browser goes to `next` by a
 //!   page of the daemon's own ([`hop_page`]); a `next` of the landing page
 //!   ([`clax_http::hosted::LANDING`]) goes to the quickstart a new
 //!   person's first sign-in made ([`crate::quickstart::sign_in`]), and to
@@ -28,9 +37,12 @@
 //!
 //! A connection whose provider returns the browser to another origin
 //! ([`clax_http::connections::Connection::callback_origin`]: atproto's
-//! loopback client, `127.0.0.1` for a `localhost` public origin) starts
-//! there: the start first redirects the browser to the same path on that
-//! origin, so the flow cookie is set where the callback reads it.
+//! loopback client, `127.0.0.1` for a `localhost` public origin) still
+//! starts and ends on the public origin, the only one whose changes the
+//! gate takes. The callback, on the other origin, first redirects the
+//! browser to the same path and query on the public origin, where the flow
+//! cookie is read and the session cookie set; a start on any host but the
+//! public one goes to the public origin's `/signin?next=<next>`.
 //!
 //! `GET /oauth/client-metadata.json` ([`client_metadata`]) serves the
 //! Bluesky connection's client ID document.
@@ -56,6 +68,21 @@ use clax_store::identities::Decision;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Whether `next`, a path a sign-in may return to, is one of the routes
+/// that start or finish a sign-in (`/auth/…`), as a browser resolves it
+/// and a proxy may normalize it (dot segments, repeated slashes, percent
+/// escapes). No sign-in returns to one: arriving from the daemon's own
+/// page, it would pass for the person's choice of account, whoever wrote
+/// `next`.
+pub(crate) fn starts_sign_in(next: &str) -> bool {
+    let Ok(url) = url::Url::parse("http://localhost").and_then(|u| u.join(next)) else {
+        return false;
+    };
+    let path = url.path();
+    let path = clax_http::live_access::percent_decoded(path).unwrap_or_else(|| path.to_string());
+    path.split('/').find(|s| !s.is_empty()) == Some("auth")
+}
+
 /// The connection `id` the daemon offers, with its hosted mode.
 fn connection_of(s: &AppState, id: &str) -> Option<(Arc<Hosted>, Registered)> {
     let h = s.hosted.clone()?;
@@ -74,10 +101,48 @@ fn flow_cookie(h: &Hosted, id: &str, value: &str, max_age: i64) -> HeaderValue {
 
 /// Where a sign-in returns to: `next` when it is a path on the public
 /// origin ([`clax_http::site_access::safe_next`]) a `Location` holds as
-/// it is (ASCII), else `/`.
+/// it is (ASCII) and starts no sign-in ([`starts_sign_in`]), else `/`.
 fn return_path(next: &str) -> String {
     let next = clax_http::site_access::safe_next(next);
-    if next.is_ascii() { next } else { "/".into() }
+    if next.is_ascii() && !starts_sign_in(&next) {
+        next
+    } else {
+        "/".into()
+    }
+}
+
+/// `?next=<next>` for a link that returns to `next`; nothing for `/`,
+/// where a sign-in returns without one.
+fn next_query(next: &str) -> String {
+    if next == "/" {
+        return String::new();
+    }
+    let q = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("next", next)
+        .finish();
+    format!("?{q}")
+}
+
+/// Whether connection `c`'s provider returns the browser to an origin
+/// other than the public one and this request is not at the public host.
+fn off_public_host(
+    h: &Hosted,
+    c: &dyn clax_http::connections::Connection,
+    headers: &HeaderMap,
+) -> bool {
+    c.callback_origin(&h.origin) != h.origin
+        && !headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|host| host.eq_ignore_ascii_case(&h.host))
+}
+
+/// 303 to `to`, never cached.
+fn see_other(to: String) -> Response {
+    let mut res = (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 /// `GET /auth/{connection}[?next=<path>][&hint=<handle>]`:
@@ -88,37 +153,23 @@ pub async fn start(
     Path(id): Path<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
-    uri: axum::http::Uri,
     q: Result<Query<BTreeMap<String, String>>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Some((h, r)) = connection_of(&s, &id) else {
         return clax_http::error::ApiError::not_found().into_response();
     };
     let c = r.connection;
-    // A provider that returns the browser to another origin than the
-    // public one (atproto's loopback client: `127.0.0.1` for `localhost`)
-    // has the sign-in start there, so the flow cookie is the callback's.
-    let back = c.callback_origin(&h.origin);
-    if back != h.origin {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let back_host = back.split_once("://").map_or("", |(_, a)| a);
-        if !host.eq_ignore_ascii_case(back_host) {
-            let mut to = format!("{back}{}", uri.path());
-            if let Some(q) = uri.query() {
-                to.push('?');
-                to.push_str(q);
-            }
-            let mut res = (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response();
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return res;
-        }
-    }
     let q = q.map(|Query(q)| q).unwrap_or_default();
     let next = return_path(q.get("next").map_or("/", String::as_str));
+    // The flow cookie belongs on the public origin (see the module docs).
+    if off_public_host(&h, c.as_ref(), &headers) {
+        return see_other(format!("{}/signin{}", h.origin, next_query(&next)));
+    }
+    // The caller names the account: only the daemon's own page, or the
+    // person, may start it (login CSRF; see the module docs).
+    if c.needs_handle() && clax_http::caller::Initiator::of(&headers).elsewhere() {
+        return see_other(format!("/signin{}", next_query(&next)));
+    }
     let hint = if c.needs_handle() {
         match q.get("hint").map(String::as_str).map(str::trim) {
             None | Some("") => None,
@@ -152,11 +203,8 @@ pub async fn start(
     }
     match begin(&s, &h, c.as_ref(), hint.as_deref(), next.clone()).await {
         Ok(begun) => {
-            let mut res =
-                (StatusCode::SEE_OTHER, [(header::LOCATION, begun.redirect)]).into_response();
+            let mut res = see_other(begun.redirect);
             res.headers_mut().append(header::SET_COOKIE, begun.cookie);
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res
         }
         Err(BeginError::BadHint(why)) => {
@@ -250,6 +298,7 @@ pub async fn callback(
     headers: HeaderMap,
     extensions: axum::http::Extensions,
     audit: clax_http::audit::DeferredAudit,
+    uri: axum::http::Uri,
     q: Result<Query<BTreeMap<String, String>>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Some((h, r)) = connection_of(&s, &id) else {
@@ -257,6 +306,12 @@ pub async fn callback(
     };
     let c = r.connection;
     let label = c.label().to_string();
+    // Back on the public origin first, whose cookies and changes count
+    // (see the module docs).
+    if off_public_host(&h, c.as_ref(), &headers) {
+        let path = uri.path_and_query().map_or("/", |p| p.as_str());
+        return see_other(format!("{}{path}", h.origin));
+    }
     if h.attempt(Attempt::SignIn, &headers, &extensions).is_err() {
         return failed(
             &h,
@@ -281,6 +336,11 @@ pub async fn callback(
     };
     let next = return_path(&flow.next);
     let fail = |status: StatusCode, why: &str| failed(&h, c.as_ref(), Some(&next), status, why);
+    // The store failed for a reason that is not this account's.
+    let broke = |e: &clax_http::error::ApiError| {
+        tracing::warn!(connection = %id, code = e.code, error = %e.message, "a sign-in could not finish");
+        fail(e.status, "This sign-in could not finish. Try again.")
+    };
     let redirect_uri = format!("{}{}", c.callback_origin(&h.origin), c.callback_path());
     let finished = clax_rt::sendable(c.finish(FinishRequest {
         flow: &flow.state,
@@ -331,7 +391,7 @@ pub async fn callback(
             .await
         {
             Ok(k) => k,
-            Err(e) => return e.into_response(),
+            Err(e) => return broke(&e),
         };
         if !known && h.attempt(Attempt::SignUp, &headers, &extensions).is_err() {
             return fail(
@@ -368,7 +428,13 @@ pub async fn callback(
                 "github_not_owner" | "identity_not_owner" => {
                     format!("Another {label} account owns this Clax.")
                 }
-                _ => return e.into_response(),
+                "name_taken" => {
+                    return fail(
+                        e.status,
+                        &format!("Every name this {label} account could take here is in use."),
+                    );
+                }
+                _ => return broke(&e),
             };
             return fail(StatusCode::FORBIDDEN, &why);
         }
@@ -486,12 +552,7 @@ fn failed(
         "<footer>{legal}<a href=\"https://github.com/empathic/clax\" target=\"_blank\" rel=\"noopener\">Source on GitHub</a></footer>"
     );
     // Both links return to `next`, when the flow named one.
-    let query = next.filter(|n| *n != "/").map_or(String::new(), |n| {
-        let q = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("next", n)
-            .finish();
-        format!("?{q}")
-    });
+    let query = next.map_or(String::new(), next_query);
     let signin = format!("/signin{query}");
     // A connection whose sign-in starts from a handle starts again from
     // the sign-in page, where the handle is typed.
@@ -532,6 +593,27 @@ footer{{margin-top:16px;text-align:center;font-size:12.5px;color:var(--muted)}}f
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_returns_to_no_route_that_starts_one() {
+        for next in [
+            "/auth/github",
+            "/auth/bluesky?hint=did:plc:x",
+            "/auth/blue%73ky?hint=x",
+            "/%61uth/bluesky?hint=x",
+            "/a/../auth/bluesky?hint=x",
+            "/a/%2e%2e/auth/bluesky",
+            "/.//auth/bluesky",
+            "/auth/bluesky/callback?code=c",
+        ] {
+            assert!(starts_sign_in(next), "{next}");
+            assert_eq!(return_path(next), "/", "{next}");
+        }
+        for next in ["/", "/a/x?q=/auth/github", "/authors", "/start/", "/a/auth"] {
+            assert!(!starts_sign_in(next), "{next}");
+            assert_eq!(return_path(next), next);
+        }
+    }
 
     #[test]
     fn the_hop_page_goes_on_to_its_path_in_the_themes_background() {
