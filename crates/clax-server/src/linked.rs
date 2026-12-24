@@ -9,10 +9,17 @@
 //!   feedback (`wait_for_feedback`'s route) for liveness. Each wake-up (a
 //!   feedback answer, or a local write on a linked artifact) reads the
 //!   threads of the artifact it names, those changed since the link's
-//!   cursor. A feedback poll that times out reads none. [`BACKSTOP`] after
-//!   the last whole read, whatever woke the task between, it reads every
-//!   link whole: that brings what wakes nothing here (a comment sent to no
-//!   agent, a reopening, an approval that lets more through).
+//!   cursor. A feedback poll that times out reads none.
+//! - **Notices.** The poll says it mirrors (`mirror=true`), so the remote
+//!   also answers it with the IDs of the watched artifacts any thread of
+//!   which changed (`changed`): a comment sent to no agent, a resolve, a
+//!   reopening, an approval that lets more through. A notice does not say
+//!   which it was, and a read since the cursor misses the last two, so
+//!   that one link is read whole ([`Sync::noticed`]).
+//! - **The backstop.** [`BACKSTOP`] after the last whole read of every
+//!   link, whatever woke the task between, it reads them all whole again:
+//!   that brings what no wake-up named (a notice lost with its answer, and
+//!   everything a remote from before notices does not tell).
 //! - **An idle remote** is thus asked, a minute, for one thread list per
 //!   link and the feedback polls. A link not read yet in the session there
 //!   (new, or the session replaced), one whose read ran out of pages, and
@@ -435,6 +442,7 @@ async fn run(s: AppState, rid: String, signals: Arc<Signals>) {
         signals: signals.clone(),
         polling: None,
         woken: Due::default(),
+        noticed: Arc::default(),
         read_there: HashSet::new(),
         acks: Vec::new(),
         agents: HashMap::new(),
@@ -649,6 +657,10 @@ struct Sync {
     polling: Option<clax_rt::JoinHandle<Result<Value, String>>>,
     /// The reads the last feedback poll asked for, by public artifact ID.
     woken: Due,
+    /// The public artifacts whose threads the remote said changed
+    /// (`changed` of a feedback poll, the sync's own or a follower's),
+    /// each to be read whole.
+    noticed: Arc<std::sync::Mutex<HashSet<String>>>,
     /// The links (local and public artifact IDs) read since the session
     /// there was opened: one not here is read whatever starts a cycle.
     read_there: HashSet<(String, String)>,
@@ -1065,11 +1077,9 @@ impl Sync {
                 c.session().map(|s| s.0.clone()).unwrap_or_default(),
             );
             self.polling = Some(clax_rt::spawn(async move {
-                clax_rt::sendable(c.get(&format!(
-                    "/api/sessions/{sid}/feedback?tier=wait&wait={WAIT_S}"
-                )))
-                .await
-                .map_err(|f| f.message)
+                clax_rt::sendable(c.get(&feedback_poll(&sid)))
+                    .await
+                    .map_err(|f| f.message)
             }));
         }
         // An answer to a copy asked in a local agent's session there wakes
@@ -1093,6 +1103,43 @@ impl Sync {
                 Some(a) => Reads::Artifact(a),
                 None => Reads::All,
             });
+        }
+        note_changes(&self.noticed, &v);
+        Ok(())
+    }
+
+    /// Reads link `l` in a cycle that is `full` or not: whole too when the
+    /// remote said its threads changed ([`Sync::noticed`]).
+    async fn read_due(&mut self, l: &RemoteLink, full: bool) -> Result<(), Stop> {
+        let key = link_key(l);
+        let going_on = self.reading.contains_key(&key);
+        let noticed = {
+            let mut n = self.noticed.lock().unwrap_or_else(|e| e.into_inner());
+            if going_on {
+                n.contains(&l.remote_artifact_id)
+            } else {
+                // Before the read: a notice during it asks for another.
+                n.remove(&l.remote_artifact_id)
+            }
+        };
+        self.read(l, full || noticed).await?;
+        if !noticed {
+            return Ok(());
+        }
+        if going_on {
+            // That read may be past what changed: another follows it.
+            self.more |= !self.reading.contains_key(&key);
+        } else if !full
+            && l.sync_cursor.is_some()
+            && self
+                .s
+                .linked
+                .read_error(&l.artifact_id, &self.rid)
+                .is_some()
+        {
+            // Cut off at a thread too large to read: what changed since the
+            // cursor may be past it.
+            self.read(l, false).await?;
         }
         Ok(())
     }
@@ -1118,12 +1165,16 @@ impl Sync {
         let linked: HashSet<(String, String)> = links.iter().map(link_key).collect();
         self.reading.retain(|k, _| linked.contains(k));
         self.read_there.retain(|k| linked.contains(k));
+        self.noticed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|raid| links.iter().any(|l| l.remote_artifact_id == *raid));
         self.connect(&links, full).await?;
         self.follow(&links, full).await?;
         self.drain(&links).await?;
         self.questions(&links).await?;
         for l in self.links_due(&links, full, &named) {
-            self.read(l, full).await?;
+            self.read_due(l, full).await?;
             self.read_there.insert(link_key(l));
         }
         self.route().await?;
@@ -1143,9 +1194,9 @@ impl Sync {
     }
 
     /// The links of `links` this cycle reads: every one when `full`; else
-    /// those `named` by a wake-up here, by the last feedback poll or by a
-    /// follower's hand-over, those not read yet in this session there and
-    /// those whose read goes on.
+    /// those `named` by a wake-up here, by the last feedback poll, by a
+    /// follower's hand-over or by a notice, those not read yet in this
+    /// session there and those whose read goes on.
     fn links_due<'a>(
         &mut self,
         links: &'a [RemoteLink],
@@ -1157,12 +1208,14 @@ impl Sync {
         for h in self.to_route.iter().chain(routed.iter()) {
             there.add(h.artifact.as_deref().map_or(Reads::All, Reads::Artifact));
         }
+        let noticed = self.noticed.lock().unwrap_or_else(|e| e.into_inner());
         links
             .iter()
             .filter(|l| {
                 let key = link_key(l);
                 full || named.names(&l.artifact_id)
                     || there.names(&l.remote_artifact_id)
+                    || noticed.contains(&l.remote_artifact_id)
                     || self.reading.contains_key(&key)
                     || !self.read_there.contains(&key)
             })
@@ -1380,21 +1433,23 @@ impl Sync {
     }
 
     /// Long-polls the feedback of `c`'s session there, for local session
-    /// `sid`: each thread it is handed is queued for [`Sync::route`] and
-    /// wakes a cycle. A failed poll is tried again on the same session
+    /// `sid`: each thread it is handed is queued for [`Sync::route`], each
+    /// artifact it is told changed for a whole read ([`Sync::noticed`]),
+    /// and either wakes a cycle. A failed poll is tried again on the same session
     /// after a backoff, or given up ([`poll_failed`]): `polled` says so
     /// before the cycle it wakes looks, and that cycle opens a new session
     /// there on the follower's own backoff ([`Sync::hold`]).
     fn poll_there(&self, sid: &str, c: Client, polled: Arc<Polled>) -> clax_rt::JoinHandle<()> {
-        let (s, rid, sid, routed) = (
+        let (s, rid, sid, routed, noticed) = (
             self.s.clone(),
             self.rid.clone(),
             sid.to_string(),
             self.routed.clone(),
+            self.noticed.clone(),
         );
         clax_rt::spawn(async move {
             let rsid = c.session().map(|x| x.0.clone()).unwrap_or_default();
-            let path = format!("/api/sessions/{rsid}/feedback?tier=wait&wait={WAIT_S}");
+            let path = feedback_poll(&rsid);
             let (mut fails, mut wait) = (0, None);
             while !s.linked.offline.load(Ordering::SeqCst) {
                 let v = match clax_rt::sendable(c.get(&path)).await {
@@ -1426,12 +1481,13 @@ impl Sync {
                         })
                     })
                     .collect();
-                if !handed.is_empty() {
+                let told = note_changes(&noticed, &v);
+                if told || !handed.is_empty() {
                     routed
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .extend(handed);
-                    // The hand-over names what the cycle reads.
+                    // The hand-over or the notice names what it reads.
                     s.linked.kick(Some(&rid), Reads::Nothing);
                 }
             }
@@ -2615,6 +2671,29 @@ impl Sync {
             Err(f) => tracing::debug!(thread = tid, error = f.message.as_str(), "no remote clip"),
         }
     }
+}
+
+/// The feedback long-poll of session `sid` there, which says the session
+/// mirrors what it watches; a remote from before notices ignores that.
+fn feedback_poll(sid: &str) -> String {
+    format!("/api/sessions/{sid}/feedback?tier=wait&wait={WAIT_S}&mirror=true")
+}
+
+/// Adds to `noticed` the artifacts feedback answer `v` says changed there;
+/// whether it named any. A remote from before notices names none.
+fn note_changes(noticed: &std::sync::Mutex<HashSet<String>>, v: &Value) -> bool {
+    let named: Vec<String> = v["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    let any = !named.is_empty();
+    noticed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(named);
+    any
 }
 
 /// Link `l` among its remote's: its local and public artifact IDs.

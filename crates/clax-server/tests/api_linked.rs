@@ -30,7 +30,10 @@ impl Pair {
     }
 
     async fn on(bind: IpAddr) -> Pair {
-        let public = Public::new().await;
+        Pair::with(Public::new().await, bind).await
+    }
+
+    async fn with(public: Public, bind: IpAddr) -> Pair {
         let sleeper = Arc::new(ManualSleeper::default());
         let sl = sleeper.clone();
         let local = TestServer::spawn_on(bind, move |s| {
@@ -2922,10 +2925,7 @@ async fn a_send_there_reads_its_artifact_alone() {
     p.poll_times_out().await;
     let read = p.reads_since(n);
     assert!(!read.is_empty());
-    assert!(
-        read.iter().all(|r| *r == (p.raid.clone(), true)),
-        "{read:?}"
-    );
+    assert!(read.iter().all(|(raid, _)| *raid == p.raid), "{read:?}");
 }
 
 /// A wake-up for something here alone (an agent starting to watch) reads
@@ -2947,25 +2947,241 @@ async fn a_wake_up_here_reads_nothing_there_and_keeps_the_feedback_poll() {
     assert_eq!(p.polls(), polls);
 }
 
-/// What wakes nothing there (a comment not sent to an agent, a thread
-/// reopened) is here by the backstop, on a link whose cursor is past it.
-#[tokio::test]
-async fn a_change_there_that_wakes_nothing_arrives_by_the_backstop() {
-    let p = Pair::new().await;
-    let rt = p.hosted_thread("Not for an agent", whole(), None).await;
-    let rtid = rt["id"].as_str().unwrap();
-    p.backstop_passes().await;
-    assert_eq!(p.local_threads().await.len(), 1);
-    for (verb, status) in [("resolve", "resolved"), ("reopen", "open")] {
-        let (s, v) = p
+impl Pair {
+    /// Resolves or reopens (`verb`) public thread `rtid` in its owner's
+    /// browser there.
+    async fn hosted_status(&self, rtid: &str, verb: &str) {
+        let (s, v) = self
             .public
             .browser(
                 reqwest::Method::POST,
-                &format!("/api/artifacts/{}/threads/{rtid}/{verb}", p.raid),
+                &format!("/api/artifacts/{}/threads/{rtid}/{verb}", self.raid),
                 json!({}),
             )
             .await;
         assert_eq!(s, 200, "{v}");
+    }
+}
+
+/// Every change of a thread there reaches the local copy at once: a
+/// comment sent to no agent, a reply, a resolve, a reopening. The backstop
+/// never fires here (its sleep ends only when a test ends it), each notice
+/// reads its artifact alone, and the comment stays between people.
+#[tokio::test]
+async fn a_change_there_that_wakes_no_agent_arrives_at_once() {
+    let p = Pair::new().await;
+    p.another_link("Second").await;
+    let sid = p.local_agent("fixer").await;
+    p.poll_times_out().await;
+    p.backstop_passes().await;
+    let (n, backstops) = (p.public.ts.requests.len(), p.sleeper.begun(BACKSTOP));
+    let rt = p.hosted_thread("Between people", whole(), None).await;
+    let rtid = rt["id"].as_str().unwrap();
+    until("the comment comes down", || async {
+        (p.local_threads().await.len() == 1).then_some(())
+    })
+    .await;
+    let (s, v) = p
+        .public
+        .browser(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{rtid}/comments", p.raid),
+            json!({"body": "Still between people"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    until("the reply comes down", || async {
+        (bodies(&p.local_threads().await[0]).len() == 2).then_some(())
+    })
+    .await;
+    for (verb, status) in [("resolve", "resolved"), ("reopen", "open")] {
+        p.hosted_status(rtid, verb).await;
+        until(status, || async {
+            (p.local_threads().await[0]["status"] == status).then_some(())
+        })
+        .await;
+    }
+    assert_eq!(p.sleeper.begun(BACKSTOP), backstops, "no backstop passed");
+    p.poll_times_out().await;
+    let read = p.reads_since(n);
+    assert!(read.iter().all(|(raid, _)| *raid == p.raid), "{read:?}");
+    // What the notices caused is over: nothing more is asked.
+    let n = p.public.ts.requests.len();
+    p.poll_times_out().await;
+    assert_eq!(p.reads_since(n), []);
+    // No agent here was handed any of it.
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::GET,
+            &format!("/api/sessions/{sid}/feedback?tier=wait&wait=0"),
+            json!(null),
+            Some(&sid),
+        )
+        .await;
+    assert_eq!((s, &v["feedback"]), (200, &json!([])), "{v}");
+    assert_eq!(p.local_threads().await[0]["sent_to_agent"], false);
+}
+
+/// What an approval there lets through arrives at once, whatever it
+/// covers: a thread, or everything of its author's.
+#[tokio::test]
+async fn a_late_approval_there_brings_its_threads_down_at_once() {
+    let mut p = Pair::new().await;
+    let ada = p.public.cookie.clone();
+    let bob_id = p.public.become_person("Bob").await;
+    let bob = std::mem::replace(&mut p.public.cookie, ada);
+    let (s, v) = p
+        .public
+        .browser(
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{}/shares", p.raid),
+            json!({"person": bob_id, "access": "commenter"}),
+        )
+        .await;
+    assert!((200..300).contains(&s), "{v}");
+    let mut withheld = Vec::new();
+    for body in ["Bob one", "Bob two"] {
+        let t = p.public.browser_thread(&p.raid, &bob, whole(), body).await;
+        withheld.push(t["id"].as_str().unwrap().to_string());
+    }
+    // Read there past the cursor, and withheld from this Clax's token.
+    p.hosted_thread("Ada's own", whole(), None).await;
+    until("Ada's thread comes down", || async {
+        (p.local_threads().await.len() == 1).then_some(())
+    })
+    .await;
+    p.poll_times_out().await;
+    p.settled().await;
+    let backstops = p.sleeper.begun(BACKSTOP);
+    for (scope, here) in [
+        (json!({"scope": "thread", "thread_id": withheld[0]}), 2),
+        (json!({"scope": "everywhere"}), 3),
+    ] {
+        let mut body = scope;
+        body["author"] = json!(bob_id);
+        let (s, v) = p
+            .public
+            .browser(reqwest::Method::POST, "/api/approvals", body)
+            .await;
+        assert_eq!(s, 201, "{v}");
+        until("the approved thread comes down", || async {
+            (p.local_threads().await.len() == here).then_some(())
+        })
+        .await;
+    }
+    assert_eq!(p.sleeper.begun(BACKSTOP), backstops, "no backstop passed");
+}
+
+impl Pair {
+    /// Session `sid`'s `wait_for_feedback` there with `query` added, begun
+    /// and waiting to be woken.
+    async fn waiting_there(&self, sid: &str, query: &str) -> tokio::task::JoinHandle<Value> {
+        let ts = &self.public.ts;
+        let req = ts
+            .client
+            .get(format!(
+                "{}/api/sessions/{sid}/feedback?tier=wait&wait=600{query}",
+                ts.base
+            ))
+            .header(HOST, format!("localhost:{}", ts.addr.port()))
+            .bearer_auth(&ts.token);
+        let poll = tokio::spawn(async move {
+            let (s, v) = json_of(req.send().await.unwrap()).await;
+            assert_eq!(s, 200, "{v}");
+            v
+        });
+        let waiters = &ts.state.feedback_waiters;
+        until("the poll there waits", || async {
+            (waiters.parked(sid, clax_core::Tier::Wait) == 1).then_some(())
+        })
+        .await;
+        poll
+    }
+
+    /// An agent's session there watching the public copy.
+    async fn agent_there(&self, name: &str) -> String {
+        let (s, v) = self
+            .public
+            .cli(
+                reqwest::Method::POST,
+                "/api/sessions",
+                Some(json!({"harness": "claude", "harness_session_id": name, "cwd": "/w"})),
+            )
+            .await;
+        assert!((200..300).contains(&s), "{v}");
+        let sid = v["session"]["id"].as_str().unwrap().to_string();
+        let (s, v) = self
+            .public
+            .cli(
+                reqwest::Method::PUT,
+                &format!("/api/sessions/{sid}/watches/{}", self.raid),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        sid
+    }
+}
+
+/// The keys of an answer.
+fn keys(v: &Value) -> Vec<&str> {
+    v.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+/// A session that does not say it mirrors (an agent's, and the sync of a
+/// Clax from before notices) is not woken by a comment sent to no agent,
+/// and its answer is what it was; one that does is told the artifact's ID
+/// and nothing else.
+#[tokio::test]
+async fn only_a_poll_that_mirrors_is_told_a_thread_changed() {
+    let p = Pair::new().await;
+    let agent = p.agent_there("agent").await;
+    let mirror = p.agent_there("mirror").await;
+    let plain = p.waiting_there(&agent, "").await;
+    let mirroring = p.waiting_there(&mirror, "&mirror=true").await;
+    let secret = "Between the two of us";
+    p.hosted_thread(secret, whole(), None).await;
+    let told = mirroring.await.unwrap();
+    assert_eq!(told["changed"], json!([p.raid]), "{told}");
+    assert_eq!(
+        keys(&told),
+        ["answers", "changed", "feedback", "text", "waited_s"]
+    );
+    assert_eq!(told["feedback"], json!([]));
+    assert_eq!(told["text"], Value::Null);
+    // The agent's poll still waits, though the comment is there; it ends
+    // at its deadline with nothing.
+    let waiters = &p.public.ts.state.feedback_waiters;
+    assert_eq!(waiters.parked(&agent, clax_core::Tier::Wait), 1);
+    assert_eq!(waiters.expire(&agent), 1);
+    let v = plain.await.unwrap();
+    assert_eq!(keys(&v), ["answers", "feedback", "text", "waited_s"]);
+    assert_eq!(v["feedback"], json!([]), "{v}");
+    assert_eq!(v["text"], Value::Null);
+    // A change while no poll waits answers the next at once, once.
+    p.hosted_thread("Another", whole(), None).await;
+    let path = format!("/api/sessions/{mirror}/feedback?tier=wait&wait=0&mirror=true");
+    for changed in [json!([p.raid]), Value::Null] {
+        let (s, v) = p.public.cli(reqwest::Method::GET, &path, None).await;
+        assert_eq!((s, &v["changed"]), (200, &changed), "{v}");
+    }
+}
+
+/// From a remote that sends no notices, what wakes nothing there (a
+/// comment not sent to an agent, a thread reopened) is here by the
+/// backstop, on a link whose cursor is past it.
+#[tokio::test]
+async fn a_change_on_a_remote_without_notices_arrives_by_the_backstop() {
+    let public = Public::before_notices().await;
+    let p = Pair::with(public, "127.0.0.1".parse().unwrap()).await;
+    let rt = p.hosted_thread("Not for an agent", whole(), None).await;
+    let rtid = rt["id"].as_str().unwrap();
+    p.poll_times_out().await;
+    assert_eq!(p.local_threads().await.len(), 0);
+    p.backstop_passes().await;
+    assert_eq!(p.local_threads().await.len(), 1);
+    for (verb, status) in [("resolve", "resolved"), ("reopen", "open")] {
+        p.hosted_status(rtid, verb).await;
         p.poll_times_out().await;
         p.backstop_passes().await;
         assert_eq!(p.local_threads().await[0]["status"], status);
