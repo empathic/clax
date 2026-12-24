@@ -3551,9 +3551,9 @@ pub(super) fn rust_step(tx: &rusqlite::Transaction<'_>, version: u32) -> clax_co
 /// [`rust_step`] for migration `version` of `migrations`: this build's
 /// ([`MIGRATIONS`]), or in tests a later numbering's. The steps of the
 /// migrations below [`WHERE_TO_ASK_MIGRATION`] go by their numbers, which
-/// no numbering moves; ClaxBot's goes by its SQL, which follows the app's
-/// and moves with them when a numbering takes a main migration below
-/// them.
+/// no numbering moves; ClaxBot's and the identities' go by their SQL,
+/// which follows the app's and moves with them when a numbering takes a
+/// main migration below them.
 pub(super) fn rust_step_of(
     tx: &rusqlite::Transaction<'_>,
     migrations: &[&str],
@@ -6547,6 +6547,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 80, with approvals recorded before
             // `frame` was a capability.
+            c.execute_batch(&before_identities()).unwrap();
             c.execute_batch(
                 "DROP INDEX sessions_live; DROP TABLE migration_marks; PRAGMA user_version = 80;",
             )
@@ -6568,7 +6569,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         for (id, _, after) in rows_before {
             let got: String = c
                 .query_row(
@@ -6976,6 +6977,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(&before_identities()).unwrap();
             c.execute_batch(&format!(
                 "DROP INDEX sessions_live; DROP TABLE migration_marks;
                  ALTER TABLE comments DROP COLUMN agent_person;
@@ -6998,7 +7000,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()

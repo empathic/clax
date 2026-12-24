@@ -376,9 +376,10 @@ pub(super) fn name_owner_in(
 /// device-code decisions, its hosted rows (see `fold_hosted`) and its
 /// artifact shares ([`super::shares::fold_shares`]). The elevations it gave
 /// as an artifact's creator are dropped. A row of `from` left in any table
-/// with a `viewer_id` column fails the fold (see `assert_folded`), so a
-/// table added later cannot be missed silently. When `from` is the owner's
-/// row, `into` becomes the owner, as the owner's credentials move to it.
+/// with a `viewer_id` or `account_id` column fails the fold (see
+/// `assert_folded`), so a table added later cannot be missed silently. When
+/// `from` is the owner's row, `into` becomes the owner, as the owner's
+/// credentials move to it.
 ///
 /// The documents and their authors are folded here only for artifacts
 /// whose app data has not moved to a store of its own: the fold is logged
@@ -531,20 +532,26 @@ fn fold_hosted(
     Ok(())
 }
 
-/// Fails unless no table with a `viewer_id` column has a row naming
-/// viewer row `id`: what a fold checks before it deletes the row.
+/// Each table with a column that names a viewer row (`viewer_id`, or
+/// `account_id` as `identities` has it), and that column, by table name.
+fn viewer_columns(c: &rusqlite::Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = c.prepare(
+        "SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p
+          WHERE m.type = 'table' AND p.name IN ('viewer_id', 'account_id')
+          ORDER BY m.name, p.name",
+    )?;
+    Ok(stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Fails unless no table that names viewer rows ([`viewer_columns`]) has a
+/// row naming viewer row `id`: what a fold checks before it deletes the
+/// row.
 fn assert_folded(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
-    let tables: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) p
-              WHERE m.type = 'table' AND p.name = 'viewer_id' ORDER BY m.name",
-        )?;
-        stmt.query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    for table in tables {
+    for (table, column) in viewer_columns(tx)? {
         let left: bool = tx.query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE viewer_id = ?1)"),
+            &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE {column} = ?1)"),
             params![id],
             |r| r.get(0),
         )?;
@@ -554,18 +561,6 @@ fn assert_folded(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
                 format!("a folded viewer still has rows in {table}"),
             ));
         }
-    }
-    // An identity names its account as `account_id`.
-    let left: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM identities WHERE account_id = ?1)",
-        params![id],
-        |r| r.get(0),
-    )?;
-    if left {
-        return Err(CoreError::invalid(
-            "fold_incomplete",
-            "a folded viewer still has rows in identities",
-        ));
     }
     Ok(())
 }
@@ -1462,39 +1457,65 @@ mod tests {
         );
     }
 
-    /// Every table with a `viewer_id` column, each of which `fold` handles.
-    /// A new one fails `every_table_holding_a_viewer_row_is_folded` until
-    /// `fold` handles it and it is listed here. (`identities` names its
-    /// account `account_id`; `fold` and `assert_folded` handle it apart.)
-    const FOLDED_TABLES: &[&str] = &[
-        "artifact_shares",
-        "browser_sessions",
-        "device_codes",
-        "grants",
-        "hosted_setup",
-        "invites",
-        "legal_agreements",
-        "signin_links",
-        "viewer_cookies",
-        "viewer_seen",
-        "viewer_threads",
+    /// Every table that names viewer rows, with the column that does
+    /// (`viewer_columns`), each of which `fold` handles. A new one fails
+    /// `every_table_holding_a_viewer_row_is_folded` until `fold` handles it
+    /// and it is listed here.
+    const FOLDED_TABLES: &[(&str, &str)] = &[
+        ("artifact_shares", "viewer_id"),
+        ("browser_sessions", "viewer_id"),
+        ("device_codes", "viewer_id"),
+        ("grants", "viewer_id"),
+        ("hosted_setup", "viewer_id"),
+        ("identities", "account_id"),
+        ("invites", "viewer_id"),
+        ("legal_agreements", "viewer_id"),
+        ("signin_links", "viewer_id"),
+        ("viewer_cookies", "viewer_id"),
+        ("viewer_seen", "viewer_id"),
+        ("viewer_threads", "viewer_id"),
     ];
 
     #[test]
     fn every_table_holding_a_viewer_row_is_folded() {
         let (_d, st) = store();
-        let tables: Vec<String> = st
-            .with_read(|c| {
-                let mut stmt = c.prepare(
-                    "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) p
-                      WHERE m.type = 'table' AND p.name = 'viewer_id' ORDER BY m.name",
-                )?;
-                Ok(stmt
-                    .query_map([], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?)
+        let found = st.with_read(super::viewer_columns).unwrap();
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|(table, column)| (table.as_str(), column.as_str()))
+            .collect();
+        assert_eq!(found, FOLDED_TABLES);
+    }
+
+    /// The check a fold makes finds a row left in any table that names
+    /// viewer rows, by either column.
+    #[test]
+    fn a_row_left_in_a_table_the_fold_does_not_know_fails_it() {
+        for column in ["viewer_id", "account_id"] {
+            let (_d, st) = store();
+            let cookie = new_ulid();
+            let safari = st.mint_viewer(&cookie, true).unwrap();
+            st.with_write(|c| {
+                c.execute_batch(&format!(
+                    "CREATE TABLE later ({column} TEXT);
+                     INSERT INTO later VALUES ('{}');",
+                    safari.id
+                ))?;
+                Ok(())
             })
             .unwrap();
-        assert_eq!(tables, FOLDED_TABLES);
+            st.owner_viewer(true).unwrap();
+            assert!(
+                matches!(
+                    st.claim_for_owner(Via::Shell, &cookie),
+                    Err(CoreError::Invalid {
+                        code: "fold_incomplete",
+                        ..
+                    })
+                ),
+                "{column}"
+            );
+        }
     }
 
     #[test]
@@ -1540,10 +1561,10 @@ mod tests {
             st.with_read(|c| Ok(c.query_row(sql, rusqlite::params![id], |r| r.get(0))?))
                 .unwrap()
         };
-        for table in FOLDED_TABLES {
+        for (table, column) in FOLDED_TABLES {
             assert_eq!(
                 count(
-                    &format!("SELECT COUNT(*) FROM {table} WHERE viewer_id = ?1"),
+                    &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
                     &safari.id
                 ),
                 0,
