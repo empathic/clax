@@ -399,12 +399,36 @@
     },
     "//bazel/playwright:repo.bzl%playwright": {
       "general": {
-        "bzlTransitiveDigest": "zBXJ4JvqMcIk+NvVLHdPkx/7ywwKyo1aXvNJDMJ7eow=",
+        "bzlTransitiveDigest": "9+6XQB8kxOakO53i17w2LnkUbcW1RUXJgQKudJ+Aqz0=",
         "usagesDigest": "5T+uIbGuA8jtIb0caxUReMFMggtAvTuAWbMBnM0pv58=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
-          "chromium": {
+          "chromium_linux_arm64": {
             "repoRuleId": "@@//bazel/playwright:repo.bzl%chromium_repository",
+            "attributes": {
+              "system": "linux-arm64"
+            }
+          },
+          "chromium_linux_x64": {
+            "repoRuleId": "@@//bazel/playwright:repo.bzl%chromium_repository",
+            "attributes": {
+              "system": "linux-x64"
+            }
+          },
+          "chromium_mac_arm64": {
+            "repoRuleId": "@@//bazel/playwright:repo.bzl%chromium_repository",
+            "attributes": {
+              "system": "mac-arm64"
+            }
+          },
+          "chromium_mac_x64": {
+            "repoRuleId": "@@//bazel/playwright:repo.bzl%chromium_repository",
+            "attributes": {
+              "system": "mac-x64"
+            }
+          },
+          "chromium": {
+            "repoRuleId": "@@//bazel/playwright:repo.bzl%chromium_hub",
             "attributes": {}
           }
         }

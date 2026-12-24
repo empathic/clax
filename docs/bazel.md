@@ -111,7 +111,9 @@ a new use of a crate already in a `Cargo.toml`. A change to any
   and lockfile of `@crates_wasm`, the hosted Worker's wasm32 crates
   (`bazel/wasm/README.md`);
 - `bazel/playwright/browsers.bzl`: the Chromium the locked Playwright runs,
-  with checksums (rewritten only when the locked version moves);
+  with checksums (rewritten only when the locked version moves; the Linux
+  browser's libraries, `bazel/playwright/linux_libs.bzl`, are not derived
+  here but by `scripts/chromium-linux-libs.py`, "Browser tests");
 - `MODULE.bazel.lock`.
 
 `scripts/bazel-sync.sh --check` (the first step of every Bazel run, and of
@@ -248,7 +250,10 @@ output base, so `warm_binary` (`bazel/warm.bzl`) runs it in an action that
 is never taken from any cache (`no-cache`; `no-remote-cache` does not keep
 an action out of the disk cache), and every test that runs `clax` depends
 on that action's stamp. Once the file is assessed the action costs one
-`clax --version`, and its unchanged stamp reruns nothing. Tests then run the same
+`clax --version`, and its unchanged stamp reruns nothing. Only a binary
+built for macOS gets `no-cache` and `no-remote-exec`: one built for Linux
+(CI, or `--config=remote-linux` from a Mac) is warmed by an ordinary
+action, on a worker when the build targets the workers. Tests then run the same
 file through runfiles links. The fake executables keep one store across
 tests and runs (`CLAX_FAKE_EXE_DIR`, set by `scripts/bazel-test.sh`). Tests
 find `clax` through `clax_fake_exe::clax_bin`, which makes `CLAX_TEST_BIN`
@@ -278,12 +283,49 @@ alone: the plugin imports no package at run time.
 The browser tests and time to usable run on a Chromium pinned by checksum
 (`@chromium//:browsers`, `bazel/playwright/repo.bzl`): the build the locked
 Playwright would download, laid out as `PLAYWRIGHT_BROWSERS_PATH` expects.
-Nothing downloads while a test runs. `web/e2e/bazel-env.ts` makes the paths
+It is the build for the platform the tests target, not for the machine
+running Bazel: each system's is a repository of its own
+(`@chromium_linux_x64`, `@chromium_mac_arm64`, ...) that `@chromium` selects
+from, so a Mac building with `--config=remote-linux` hands the workers
+Linux's. Nothing downloads while a test runs. `web/e2e/bazel-env.ts` makes the paths
 Bazel hands the tests absolute. The targets are tagged `no-sandbox`: under
 macOS's sandbox the `rest` project ran in 31 minutes instead of one, and
-user-activation tests timed out. In CI,
-`bazelisk run //web:playwright -- install-deps chromium` installs the
-system libraries Chromium needs.
+user-activation tests timed out.
+
+On Linux x86_64 the browser brings its own system libraries and fonts, and
+never uses the machine's: CI's runners and barnburner's workers run it
+alike, and neither installs anything for it. They are Ubuntu 22.04
+packages from one dated snapshot of snapshot.ubuntu.com, pinned by
+checksum in `bazel/playwright/linux_libs.bzl`: the packages of the
+libraries Chrome links (`ldd`), DejaVu and Liberation fonts, and their
+dependency closure, less glibc. `@chromium_linux_x64` unpacks them into
+`browsers/linux-libs` and replaces each browser executable with a script
+that sets `LD_LIBRARY_PATH` to them alone, points `FONTCONFIG_FILE` at a
+`fonts.conf` naming only those fonts, and runs the real executable: the
+browser and its child processes see them, node and clax do not. Still the
+machine's: glibc (libc, libm, libdl, libpthread, librt, libresolv and the
+dynamic loader, which must match each other and the kernel's loader path)
+and `/bin/sh`. To move to newer packages, set `SNAPSHOT` in
+`scripts/chromium-linux-libs.py`, run
+`scripts/chromium-linux-libs.py > bazel/playwright/linux_libs.bzl` and
+commit both; a library Chrome comes to link goes in its `ROOTS`. Linux
+arm64 has no such set and uses the machine's libraries.
+
+From a Mac, the browser lanes run on barnburner's workers with no other
+flag: `//web:e2e_rest`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`,
+`//web:e2e_gesture`, `//web:e2e_chrome_overlay` and `//web:e2e_queues`:
+
+```
+bazelisk test --config=remote-linux //web:e2e_rest //web:e2e_smooth
+```
+
+A worker's action has no network interface but loopback, which Chromium
+takes for offline. The tests do not read the machine's network state:
+`declareNetwork` (`web/e2e/fixtures.ts`) gives every page a declared one,
+online until a test calls `context.setOffline(true)`. Nor do they run
+programs of the machine's beyond the browser's glibc: `web/e2e/linked.spec.ts`
+edits a daemon's database with Node's `node:sqlite`, not `sqlite3`. On a
+worker `e2e_rest` took 268 s of its 300 (CI's runner: 94 s).
 
 Cases written for every engine (`web/e2e/lockdown.spec.ts`,
 `web/e2e/content-security-policy.spec.ts`) skip WebKit and Firefox there, having no

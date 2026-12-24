@@ -5,11 +5,11 @@
 // go there; set to anything else (`1`) under Bazel, they go to the test's
 // undeclared outputs (`TEST_UNDECLARED_OUTPUTS_DIR`, under `walkthrough/`),
 // which Bazel brings back from wherever the test ran, a remote worker
-// included, to `bazel-testlogs/<target>/test.outputs/outputs.zip`:
+// included, to `bazel-testlogs/<target>/test.outputs/walkthrough/`:
 //
 //   bazelisk test --config=remote-linux //web:e2e_rest \
 //     --test_arg=--grep --test_arg=inspect-page --test_env=CLAX_WALKTHROUGH_SHOTS=1
-//   unzip -o bazel-testlogs/web/e2e_rest/test.outputs/outputs.zip 'walkthrough/*' -d target/
+//   cp -R bazel-testlogs/web/e2e_rest/test.outputs/walkthrough target/
 import { mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
