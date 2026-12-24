@@ -106,8 +106,10 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
     await waitFor(() => root.querySelector(".topbar h1")!.textContent === "T", "the title");
   });
 
-  it("replays the served frame's handshake state, asks a code for it and sends the frame to the code", async () => {
+  it("replays the served frame's handshake state, asks a code for it before the shell's token is answered, and sends the frame to the code", async () => {
     const fetched = stubFetch();
+    const answer = fetched.getMockImplementation()!;
+    fetched.mockImplementation((input, init) => (String(input) === "/api/token" ? new Promise<Response>(() => {}) : answer(input, init)));
     new Function(EARLY)();
     const root = served(SERVED);
     const frame = root.querySelector("iframe")!;
