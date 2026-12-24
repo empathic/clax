@@ -58,6 +58,30 @@ describe("EventStream", () => {
     expect(gallery).toEqual([{ type: "version", topic: "gallery", artifact_id: B, n: 3 }, { type: "resync", topic: "gallery" }]);
   });
 
+  it("joins no hub while held, then sends every topic watched meanwhile at once, whether the wait ended well or not", async () => {
+    for (const end of ["resolve", "reject"] as const) {
+      links = [];
+      const h = new EventStream(window, maker);
+      let settleIt: () => void = () => {};
+      h.holdUntil(new Promise<void>((yes, no) => { settleIt = end === "resolve" ? yes : () => no(new Error("no stream")); }));
+      h.watch(["inbox"], () => {}, { background: true });
+      await flush();
+      h.watch([`artifact:${A}`], () => {});
+      await flush();
+      expect(links).toHaveLength(0);
+      settleIt();
+      await flush();
+      expect(links).toHaveLength(1);
+      expect(links[0].msgs.filter(m => m.t === "topics")).toEqual([{ t: "topics", topics: [`artifact:${A}`, "inbox"] }]);
+      // Joined: nothing holds it back any more.
+      h.holdUntil(new Promise(() => {}));
+      h.watch(["questions"], () => {});
+      await flush();
+      expect(links[0].topics).toEqual([`artifact:${A}`, "inbox", "questions"]);
+      h.close();
+    }
+  });
+
   it("changes topics on the same link as views mount and unmount", async () => {
     const offA = s.watch([`artifact:${A}`], () => {});
     await flush();

@@ -33,6 +33,16 @@ describe("hosted legal documents", () => {
     expect(prompt()!.querySelector('[role="alert"]')).not.toBeNull();
   });
 
+  it("takes the answer the page already holds, asking the daemon nothing", async () => {
+    const calls = stubFetch({});
+    const { hostedMe } = await import("./legal");
+    expect((await hostedMe(me(false) as never))?.legal?.agreed).toBe(false);
+    await waitFor(prompt, "the prompt");
+    vi.resetModules();
+    expect(await (await import("./legal")).hostedMe(null)).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
   it("asks nothing of a person who agreed, a signed-out visitor or a local daemon, and asks the daemon once", async () => {
     for (const answer of [me(true), me(null)]) {
       vi.resetModules();

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../stream";
-import { InboxFeed, LEAVE_MS, QuestionFeed, SUMMARY_MS } from "./feed.svelte";
+import { HOLD_MS, InboxFeed, LEAVE_MS, QuestionFeed, SUMMARY_MS } from "./feed.svelte";
 import { item, view } from "./fixtures";
 import { settled } from "../test/settled";
 
@@ -43,6 +43,57 @@ function fakeClock() {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+/** A daemon each request to which waits until the test answers the oldest one left. */
+function heldFetch(body: unknown) {
+  const waiting: (() => void)[] = [];
+  let asked = 0;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(res => { asked++; waiting.push(() => res(new Response(JSON.stringify(body), { status: 200 }))); })));
+  return { asked: () => asked, answer: async () => { waiting.shift()!(); await settle(); } };
+}
+
+describe("a feed whose topic is told live or resynced again while its fetch is in flight", () => {
+  const FEEDS = [
+    ["questions", (after: ReturnType<typeof fakeClock>["after"]) => new QuestionFeed({ after }), { questions: [], open: 0 }],
+    ["inbox", (after: ReturnType<typeof fakeClock>["after"]) => new InboxFeed({ after }), { unread: 0, questions: [], latest: [] }],
+  ] as const;
+  for (const [topic, make, body] of FEEDS) {
+    it(`${topic}: fetches once more when that is answered, however often it was told`, async () => {
+      const d = heldFetch(body);
+      const stream = fakeStream();
+      make(fakeClock().after).start(stream);
+      for (const e of ["ready", "ready", "resync", "ready"]) stream.emit(e, { topic });
+      await settle();
+      expect(d.asked()).toBe(1);
+      await d.answer();
+      expect(d.asked()).toBe(2);
+      await d.answer();
+      expect(d.asked()).toBe(2);
+      // Nothing in flight: the next is fetched at once.
+      stream.emit("resync", { topic });
+      await settle();
+      expect(d.asked()).toBe(3);
+    });
+
+    it(`${topic}: waits HOLD_MS at most for one that is never answered, and not at all once stopped`, async () => {
+      const d = heldFetch(body);
+      const clock = fakeClock();
+      const stream = fakeStream();
+      const feed = make(clock.after);
+      feed.start(stream);
+      stream.emit("ready");
+      stream.emit("ready");
+      clock.advance(HOLD_MS - 1);
+      expect(d.asked()).toBe(1);
+      clock.advance(1);
+      expect(d.asked()).toBe(2);
+      stream.emit("ready");
+      feed.stop();
+      clock.advance(HOLD_MS);
+      expect(d.asked()).toBe(2);
+    });
+  }
+});
 
 /** Starts `feed` on a fake stream and lets it fetch as its topic goes live. */
 async function live<F extends { start(s: ReturnType<typeof fakeStream>): void }>(feed: F) {
@@ -165,7 +216,8 @@ describe("QuestionFeed", () => {
       pending.push(list => res(new Response(JSON.stringify({ questions: list, open: list.length }), { status: 200 })));
     })));
     const C = view({ id: "Q3", created_at: "2026-10-07T09:10:00.000Z" });
-    const feed = new QuestionFeed({ after: fakeClock().after });
+    const clock = fakeClock();
+    const feed = new QuestionFeed({ after: clock.after });
     const stream = fakeStream();
     feed.start(stream);
     stream.emit("ready");
@@ -177,8 +229,9 @@ describe("QuestionFeed", () => {
     await settle();
     expect(feed.open.map(q => q.id)).toEqual(["Q2"]);
     expect(feed.recent.map(q => q.id)).toEqual(["Q1"]);
-    // Of two fetches in flight, the older answer (read before C) is not applied over the newer.
+    // Of two fetches in flight (the first longer than it holds the next back), the older answer (read before C) is not applied over the newer.
     stream.emit("resync", { topic: "questions" });
+    clock.advance(HOLD_MS);
     stream.emit("resync", { topic: "questions" });
     await settle();
     stream.emit("question", { question: C });

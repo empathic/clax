@@ -48,7 +48,7 @@ import type { AgentView, Working } from "./working-model";
 import { waitingSend } from "./route-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
-import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
+import { decideInbox, decided as known, draftsKnown, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
 
 /** `file` is the page the frame opens on, from the shell URL (`index.html` when it names none). */
 /** How long a reopen asked of an unnamed viewer waits for its name. */
@@ -266,10 +266,14 @@ export function viewReady(s: ViewState): s is ViewState & { data: Loaded } {
 /** How long a pick's start stays valid for its pick (longer than the
  * longest clip render, an area's 12 s). */
 const PICK_WAIT_MS = 20_000;
-/** The longest the stream waits for the frame's first load before opening
- * (on the shell's clock, `../clock` `after`): it opens after the page has
- * painted, so it never competes with it. */
+/** The longest the stream waits for the page's load before opening (on the
+ * shell's clock, `../clock` `after`): it opens after the page has painted,
+ * so neither it nor the lists read at its first `ready` compete with it. */
 export const STREAM_WAIT_MS = 1500;
+/** The same while the frame's site handshake is under way: a daemon that
+ * answers one request at a time would answer the stream's requests before
+ * the handshake's, and the page would show that much later. */
+export const STREAM_HANDSHAKE_WAIT_MS = 4000;
 
 /** The notice kind for a thread the daemon kept without its screenshot. */
 const CLIP_DROPPED = "Posted without its screenshot";
@@ -907,7 +911,9 @@ export class ArtifactController {
 
   /** The frame's site handed over its state: the shell asks its own API
    * for a code bound to it (`POST /api/artifacts/<id>/site-code`) and sends
-   * the frame to it; a code Clax refused offers the page in a tab. When
+   * the frame to it. The code is for whoever this browser's session names,
+   * which every request of the shell's carries, so it is asked at once,
+   * without waiting for the shell's token; a code Clax refused offers the page in a tab. When
    * Clax was not reached (no answer, an answer that is not Clax's), the
    * frame stays as it is and the connection notice says why, and the
    * handshake starts again at Clax's next answer (`reach.ts` `onBack`). */
@@ -916,10 +922,9 @@ export class ArtifactController {
     let src: unknown = null;
     let away = false;
     try {
-      const token = await getToken();
       const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/site-code`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ next: st.next, partitioned: true, state: st.state }),
       });
       src = (await readJson<{ src?: unknown }>(r)).src;
@@ -967,6 +972,13 @@ export class ArtifactController {
     this.frame.again();
   }
 
+  /** Whether the frame's site handshake has yet to send the frame to its
+   * page (a page that greeted is there, however it came). */
+  private shakingHands(): boolean {
+    const hs = this.hs;
+    return !!hs && !this.gate.open && hs.el === this.frame?.el && (hs.phase === "start" || hs.phase === "asking");
+  }
+
   /** The frame's handshake did not land: the stage offers the page in a tab. */
   private offerInTab(): void {
     this.hs = null;
@@ -983,7 +995,8 @@ export class ArtifactController {
    * checks. A document without the bridge does not answer. */
   frameLoaded(): void {
     if (this.disposed) return;
-    this.openStream();
+    // The handshake's own document loads first: the stream waits for the page's.
+    if (!this.shakingHands()) this.openStream();
     // A draft never greets: its redemption's load ends the handshake.
     const hs = this.hs;
     if (hs?.phase === "code" && !hs.page && hs.el === this.frame?.el) hs.phase = "done";
@@ -1100,9 +1113,12 @@ export class ArtifactController {
     this.life.defer(onShieldPress(() => this.showHint(this.s.commenting ? MOVE_TO_PICK : MOVE_TO_CLICK)));
     this.listen();
     // The stream's first `ready` reloads the threads either way; it opens
-    // once the frame has loaded (or after `STREAM_WAIT_MS`), so its worker
-    // and requests come after the page's first paint.
-    this.life.defer(after(STREAM_WAIT_MS, () => this.openStream()));
+    // once the frame's page has loaded (or after `STREAM_WAIT_MS`, or
+    // `STREAM_HANDSHAKE_WAIT_MS` where the handshake is still under way
+    // then), so its worker and requests come after the page's first paint.
+    this.life.defer(after(STREAM_WAIT_MS, () => { if (!this.shakingHands()) this.openStream(); }));
+    this.life.defer(after(STREAM_HANDSHAKE_WAIT_MS, () => this.openStream()));
+    this.life.defer(() => this.streamOpen());
   }
 
   /** @internal (also app mode's auto-follow: a newer version loaded in place) */
@@ -1122,7 +1138,7 @@ export class ArtifactController {
     this.decideChangelog();
     this.writeSeen();
     this.watchDocs();
-    this.loadDrafts();
+    this.firstDrafts();
     // The question surfaces (Inbox's count, the thread list's questions),
     // in a browser with an inbox, asked as the view becomes ready: the
     // thread list shows once they are drawn (`deciders.svelte.ts`).
@@ -1130,7 +1146,7 @@ export class ArtifactController {
       this.questionsAsked = true;
       void decideInbox().then(() => {
         if (this.disposed || !known.inbox) { questionsDecided(); return; }
-        void import("./artifact-questions").then(m => { if (!this.disposed) this.life.defer(m.artifactQuestions(this.id, firstInbox(), setUnread, questionsDecided)); else questionsDecided(); }, questionsDecided);
+        void import("./artifact-questions").then(m => { if (!this.disposed) this.life.defer(m.artifactQuestions(this.id, firstInbox(), setUnread, questionsDecided, this.streamOpened)); else questionsDecided(); }, questionsDecided);
       });
     }
     if (!this.presenceAsked) {
@@ -1183,8 +1199,7 @@ export class ArtifactController {
       const r = new m.PresenceReporter(this.id, () => this.s, s => !!s.me && viewReady(s) && !s.deleted, (p, t) => this.presenceFetched(t, p), () => ++this.clock);
       this.reporter = r;
       this.life.defer(() => r.dispose());
-      r.fetch();
-      r.report(true);
+      r.start();
     }
   }
 
@@ -1707,6 +1722,10 @@ export class ArtifactController {
   }
 
   private streamAsked = false;
+  /** Settles once the view's topics are watched, or the view ended first:
+   * the page's stream takes the question feeds' topics with them. */
+  private streamOpen: () => void = () => {};
+  private readonly streamOpened = new Promise<void>(r => { this.streamOpen = r; });
   /** Opens the stream, once. */
   private openStream(): void {
     if (this.streamAsked || !this.live || this.disposed) return;
@@ -1736,7 +1755,7 @@ export class ArtifactController {
     // The daemon reads the viewer cookie when the stream opens (its level for
     // `doc` events is fixed then), so open it once the lookup has set the
     // cookie, and reopen when a later lookup or a rename changes the viewer.
-    const first = () => { if (this.live && !this.stream) void open(false); };
+    const first = () => { if (this.live && !this.stream) void open(false).finally(() => this.streamOpen()); };
     void getViewer().then(first, first);
     this.life.defer(onViewer(() => { if (this.live && this.stream) void open(true); }));
   }
@@ -1954,6 +1973,16 @@ export class ArtifactController {
       d.changed(this.draftsHeld);
     }, () => { this.draftsLoad = null; });
   }
+
+  /** The live drafts as the view loads: the bootstrap block's, else fetched.
+   * The block's are taken once; a later load of the artifact fetches them. */
+  private firstDrafts(): void {
+    const list = this.draftsBooted ? undefined : draftsKnown();
+    this.draftsBooted = true;
+    if (!list) this.loadDrafts();
+    else if (!this.draftsAt) this.draftsChanged(list);
+  }
+  private draftsBooted = false;
 
   /** Fetches the live drafts; an answer never replaces a later event's list. */
   loadDrafts(): void {

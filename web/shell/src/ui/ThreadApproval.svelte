@@ -4,7 +4,10 @@
   // This viewer's approval card for a thread waiting for their approval
   // (spec 2026-10-08-multi-agent-multi-person §9.5), above the thread in
   // the threads panel: the inbox's own card. Fetched again whenever the
-  // thread's delivery state or comments change. Once decided, the card
+  // thread's delivery state or comments come anew from the daemon (an event,
+  // or the threads read again), whether or not they read the same: a request
+  // may have opened or closed meanwhile. A thread rewritten in the page alone
+  // keeps both as they were, and asks nothing. Once decided, the card
   // goes; focus left in it goes to its thread's card head. A thread that
   // reads "waiting for your approval" with no request for this viewer (its
   // agent was told of the withheld comment but has not asked) says that
@@ -22,16 +25,20 @@
   const first = approvalKnown(t.artifact_id, t.id);
   let item = $state<InboxItem | null>(first ?? null);
   let asked = $state(first !== undefined);
+  const id = $derived(t.id);
+  const aid = $derived(t.artifact_id);
+  const delivery = $derived(t.feedback_state);
+  const comments = $derived(t.comments);
   $effect(() => {
-    const id = t.id;
-    void [t.feedback_state?.state, t.feedback_state?.since, t.comments.length];
+    void [delivery, comments];
+    const tid = id;
     let live = true;
-    void approvalFor(t.artifact_id, id).then(i => {
+    void approvalFor(aid, tid).then(i => {
       if (!live) return;
-      const held = !i && document.activeElement?.closest<HTMLElement>(".thread-approval")?.dataset.thread === id;
+      const held = !i && document.activeElement?.closest<HTMLElement>(".thread-approval")?.dataset.thread === tid;
       item = i;
       asked = true;
-      if (held) void tick().then(() => [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === id)?.querySelector<HTMLElement>(".card-head")?.focus());
+      if (held) void tick().then(() => [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === tid)?.querySelector<HTMLElement>(".card-head")?.focus());
     }, () => {});
     return () => { live = false; };
   });

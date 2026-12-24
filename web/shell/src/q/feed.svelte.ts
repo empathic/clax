@@ -16,6 +16,8 @@ import { type Closing, type Forbidden, answerQuestion, declineQuestion, inboxSum
 export const LEAVE_MS = 4000;
 /** How long the inbox feed waits after an item changed before fetching `latest`. */
 export const SUMMARY_MS = 100;
+/** How long a feed's fetch in flight holds back the next one. */
+export const HOLD_MS = 5000;
 
 type Stream = Pick<EventStream, "watch">;
 type After = (ms: number, fn: () => void) => () => void;
@@ -29,6 +31,31 @@ const forbidden = (): ApiError => new ApiError(403, "Only the owner or a connect
 function reactive<T extends object>(v: T): T {
   const r = $state(v);
   return r;
+}
+
+/** `run` for whatever asks for it, one at a time: asked while one is in
+ * flight (whose answer may have been read before what asks now), it runs
+ * once more when that settles, however often it was asked meanwhile. So a
+ * topic told live twice in a row, as when the hub reopens its stream just
+ * after a tab joined it, costs two fetches at most. One in flight longer
+ * than `HOLD_MS` holds nothing back. `cancel` drops the run waiting. */
+function oneAtATime(wait: After, run: () => Promise<void>): { ask(): void; cancel(): void } {
+  let turn = 0;
+  let busy = false;
+  let again = false;
+  const go = () => {
+    const mine = ++turn;
+    busy = true;
+    again = false;
+    const settle = () => {
+      if (mine !== turn || !busy) return;
+      busy = false;
+      if (again) go();
+    };
+    const hold = wait(HOLD_MS, settle);
+    void run().finally(() => { hold(); settle(); });
+  };
+  return { ask: () => { if (busy) again = true; else go(); }, cancel: () => { again = false; } };
 }
 
 export class QuestionFeed {
@@ -45,6 +72,7 @@ export class QuestionFeed {
   // a list read after the daemon closed one does not take its card away
   // before the answer says what closed it.
   declare private sent: Set<string>;
+  declare private readonly reads: ReturnType<typeof oneAtATime>;
 
   constructor(opts: { after?: After } = {}) {
     this.s = reactive({ open: [], recent: [] });
@@ -55,6 +83,7 @@ export class QuestionFeed {
     this.after = opts.after ?? after;
     this.fetching = 0;
     this.heard = null;
+    this.reads = oneAtATime(this.after, () => this.refetch());
   }
 
   /** Open questions, oldest first. */
@@ -106,6 +135,7 @@ export class QuestionFeed {
   stop(): void {
     this.unwatch?.();
     this.unwatch = null;
+    this.reads.cancel();
     for (const c of this.leave.values()) c();
     this.leave.clear();
   }
@@ -176,7 +206,7 @@ export class QuestionFeed {
       const q = e.question as QuestionView | undefined;
       if (q?.id) { this.heard?.push(q); this.upsert(q); }
     }
-    else if (e.type === "ready" || e.type === "resync") void this.refetch();
+    else if (e.type === "ready" || e.type === "resync") this.reads.ask();
     else if (e.type === "refused") this.stop();
   }
 }
@@ -195,6 +225,7 @@ export class InboxFeed {
   declare private readonly after: After;
   // How many events carrying the unread count have been heard.
   declare private heard: number;
+  declare private readonly reads: ReturnType<typeof oneAtATime>;
 
   constructor(opts: { after?: After } = {}) {
     this.s = reactive({ unread: 0, latest: [], owner: false });
@@ -206,6 +237,7 @@ export class InboxFeed {
     this.waiting = false;
     this.after = opts.after ?? after;
     this.heard = 0;
+    this.reads = oneAtATime(this.after, () => this.summary());
   }
 
   /** Unread items, as the daemon last counted them. A count the daemon
@@ -257,6 +289,7 @@ export class InboxFeed {
   stop(): void {
     this.unwatch?.();
     this.unwatch = null;
+    this.reads.cancel();
     this.later?.();
     this.later = null;
   }
@@ -331,7 +364,7 @@ export class InboxFeed {
    * burst is one fetch) when the item may join or leave it; the listeners hear it. */
   private take(item: InboxItem): void {
     if (item.kind !== "question" && (!item.read || this.latest.some(x => x.id === item.id))) {
-      this.later ??= this.after(SUMMARY_MS, () => { this.later = null; void this.summary(); });
+      this.later ??= this.after(SUMMARY_MS, () => { this.later = null; this.reads.ask(); });
     }
     this.tell({ item });
   }
@@ -354,7 +387,7 @@ export class InboxFeed {
       if (item?.id) this.take(item);
     } else if (e.type === "inbox_read" || e.type === "ready" || e.type === "resync") {
       this.waiting = false;
-      void this.summary();
+      this.reads.ask();
       this.tell({ refetch: true });
     } else if (e.type === "refused") this.stop();
     for (const f of [...this.hearers]) f(e);

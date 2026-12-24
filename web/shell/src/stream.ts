@@ -301,6 +301,8 @@ export class EventStream {
   /** The caller last asked for, for a reconnect asked before a link. */
   private caller: string | undefined;
   private hooked = false;
+  /** The page asked that no hub be joined yet (`holdUntil`). */
+  private held = false;
   private notifyHandlers = new Set<(data: Record<string, unknown>) => void>();
   /** What this link's hub was last told about focus; null until it is told (each new link). */
   private focusSent: boolean | null = null;
@@ -333,6 +335,16 @@ export class EventStream {
       this.watchers.splice(i, 1);
       this.schedule();
     };
+  }
+
+  /** Joins no hub before `ready` settles, so a page still loading what it
+   * shows makes no stream request beside it; the topics watched meanwhile
+   * then go in one message. A page that joined one already keeps it. */
+  holdUntil(ready: Promise<unknown>): void {
+    if (this.link || this.held) return;
+    this.held = true;
+    const free = () => { this.held = false; this.schedule(); };
+    void ready.then(free, free);
   }
 
   /** Hands `f` what the hub asks this page to notify about (an unread
@@ -469,7 +481,7 @@ export class EventStream {
   }
 
   private connect(): void {
-    if (this.linking) return;
+    if (this.linking || this.held) return;
     const ticket = {};
     this.linking = ticket;
     const box: { link: Link | null } = { link: null };
