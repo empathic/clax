@@ -473,7 +473,8 @@ async function main() {
     await ada.goto(`${origin}/a/${harbour.id}`);
     await ada.getByRole("button", { name: "Share", exact: true }).click();
     const sd = ada.getByRole("dialog", { name: "Share Harbour log" });
-    await sd.getByRole("textbox", { name: "GitHub login" }).fill("Sa");
+    // No one signs in with GitHub here, so the field takes a name only.
+    await sd.getByRole("textbox", { name: "Name", exact: true }).fill("Sa");
     await sd.locator(".hints button", { hasText: "Sam" }).click();
     await sd.getByRole("combobox", { name: "Access for the person added" }).selectOption("editor");
     await sd.getByRole("button", { name: "Add", exact: true }).click();

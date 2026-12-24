@@ -159,7 +159,7 @@ test("the owner shares one artifact with one person and a login, shares it by li
     const anon = await page(browser);
     await anon.goto(`${origin}/`);
     await anon.waitForURL(`${origin}/signin`);
-    await expect(anon.getByText("You are not signed in.")).toBeVisible();
+    await expect(anon.getByText("Sign in with your GitHub account.")).toBeVisible();
     await expect(anon.getByRole("region", { name: "Public on Clax" })).toHaveCount(0);
     await shots(anon, "signin");
     await anon.goto(`${origin}/a/${artifact.id}`);
@@ -171,7 +171,7 @@ test("the owner shares one artifact with one person and a login, shares it by li
     await expect(owner.getByRole("dialog").getByTestId("general-note")).toHaveText("Only the people added can open it.");
     const later = await page(browser);
     await later.goto(`${origin}/signin`);
-    await expect(later.getByText("You are not signed in.")).toBeVisible();
+    await expect(later.getByText("Sign in with your GitHub account.")).toBeVisible();
     await expect(later.getByRole("region", { name: "Public on Clax" })).toHaveCount(0);
     const closed = await later.request.get(`${origin}/api/artifacts/${artifact.id}`);
     expect(closed.status()).toBeGreaterThanOrEqual(400);
