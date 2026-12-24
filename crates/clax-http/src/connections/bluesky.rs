@@ -70,9 +70,11 @@ fn start_error(e: &AtprotoError, hinted: bool) -> ConnectionError {
         AtprotoError::InvalidIdentifier(_) => {
             ConnectionError::BadHint("That is not a Bluesky handle or DID.".into())
         }
-        // A handle that resolves to no account and one whose hosts the
-        // fetch guard refuses (a private address) answer alike, so a start
-        // tells no one which internal names exist.
+        // A handle that resolves to no account and one whose URL the
+        // fetch guard refuses as written answer alike. A host name that
+        // resolves to a private address is a fetch that failed, as one
+        // that does not resolve is (`Upstream`), so a start tells no one
+        // which internal names exist.
         AtprotoError::Resolve(_) | AtprotoError::Refused { .. } if hinted => {
             ConnectionError::BadHint(NO_ACCOUNT.into())
         }
@@ -125,10 +127,6 @@ impl Connection for Bluesky {
         true
     }
 
-    fn callback_path(&self) -> String {
-        CALLBACK_PATH.to_string()
-    }
-
     /// `origin`, but `http://127.0.0.1:<port>` for `http://localhost:<port>`
     /// (and `http://[::1]:<port>`): atproto's loopback client returns there
     /// ([`Client::for_origin`]).
@@ -172,14 +170,22 @@ impl Connection for Bluesky {
             .map_err(|e| finish_error(e, &cb))?;
         let mut identity =
             VerifiedIdentity::from_provider_verification(BLUESKY, Protocol::Atproto, &v.did);
-        if let Some(h) = &v.handle {
+        // What could not be checked (an outage) keeps what the last
+        // sign-in left; what was checked replaces it.
+        if v.handle_unchecked {
+            identity = identity.with_handle_unchecked();
+        } else if let Some(h) = &v.handle {
             identity = identity.with_handle(h);
         }
-        if let Some(n) = &v.display_name {
-            identity = identity.with_display_name(n);
-        }
-        if let Some(a) = &v.avatar_url {
-            identity = identity.with_avatar_url(a);
+        if v.profile_unchecked {
+            identity = identity.with_profile_unchecked();
+        } else {
+            if let Some(n) = &v.display_name {
+                identity = identity.with_display_name(n);
+            }
+            if let Some(a) = &v.avatar_url {
+                identity = identity.with_avatar_url(a);
+            }
         }
         Ok(identity)
     }
@@ -247,20 +253,8 @@ mod tests {
     fn bluesky_is_an_atproto_connection_that_asks_for_a_handle() {
         let (b, _) = bluesky(World::standard());
         assert_eq!(
-            (
-                b.id(),
-                b.protocol(),
-                b.label(),
-                b.needs_handle(),
-                b.callback_path()
-            ),
-            (
-                "bluesky",
-                Protocol::Atproto,
-                "Bluesky",
-                true,
-                "/auth/bluesky/callback".to_string()
-            )
+            (b.id(), b.protocol(), b.label(), b.needs_handle()),
+            ("bluesky", Protocol::Atproto, "Bluesky", true)
         );
         assert_eq!(b.callback_origin(ORIGIN), ORIGIN);
         assert_eq!(

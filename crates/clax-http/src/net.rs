@@ -480,14 +480,15 @@ impl Net {
             .unwrap_or(Err(NetError::Timeout))
     }
 
-    /// One request under the module's rules, without the cache, within
-    /// `limit`: a redirect is answered as itself (its status and
+    /// Exactly one request, to an `https` URL, under the module's rules,
+    /// without the cache, within `limit`: a redirect is answered as itself (its status and
     /// `Location`), never followed, and a body over `max_body` bytes (at
     /// most [`MAX_BODY`]) is [`NetError::TooLarge`] as soon as it passes
     /// that, unread beyond it.
     ///
     /// # Errors
-    /// As [`Net::fetch`].
+    /// As [`Net::fetch`], and [`NetError::Invalid`], with nothing sent, for
+    /// a URL that is not `https`.
     pub async fn fetch_once(
         &self,
         allows: &(dyn Fn(&str) -> bool + Send + Sync),
@@ -495,6 +496,10 @@ impl Net {
         max_body: usize,
         limit: Duration,
     ) -> Result<FetchResponse, NetError> {
+        let url = fetch_url(&req.url)?;
+        if url.scheme() != "https" {
+            return Err(NetError::Invalid(format!("{url} is not https")));
+        }
         let start = tokio::time::Instant::now();
         let once = Limits {
             follow: false,
@@ -1326,5 +1331,49 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e, NetError::TooLarge);
+    }
+
+    #[tokio::test]
+    async fn a_single_fetch_sends_nothing_to_an_http_url() {
+        for url in [
+            "http://api.example.com/token",
+            "http://api.example.com:8080/token",
+        ] {
+            let (net, t) = plain(NetError::Upstream("reset".into()));
+            let e = net
+                .fetch_once(&allows, get(url), 64, TIMEOUT)
+                .await
+                .unwrap_err();
+            assert_eq!(e, NetError::Invalid(format!("{url} is not https")));
+            assert!(t.hops.lock().unwrap().is_empty(), "{url}");
+        }
+        let (net, t) = plain(NetError::Upstream("reset".into()));
+        let e = net
+            .fetch_once(&allows, get("https://api.example.com/token"), 64, TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(e, NetError::Upstream("reset".into()));
+        assert_eq!(t.hops.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_atproto_transport_blocks_an_http_url() {
+        use crate::atproto::{Fetch, FetchError, Method, NetFetch, Request};
+        let (net, t) = plain(NetError::Upstream("reset".into()));
+        let url = "http://api.example.com/token";
+        let e = NetFetch::new(net)
+            .fetch(
+                Request {
+                    method: Method::Post,
+                    url: Url::parse(url).unwrap(),
+                    headers: vec![],
+                    body: Some(b"code=c".to_vec()),
+                },
+                64,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e, FetchError::Blocked(format!("{url} is not https")));
+        assert!(t.hops.lock().unwrap().is_empty());
     }
 }

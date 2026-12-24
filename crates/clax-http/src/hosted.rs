@@ -2289,6 +2289,29 @@ mod tests {
     }
 
     #[test]
+    fn owner_github_designates_the_owner() {
+        let owner = |line: &str| {
+            let text = format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\ngithub_client_id = \"Iv1\"\n{line}"
+            );
+            let c = clax_core::config::HomeConfig::from_text(
+                "/h/config.toml".into(),
+                &text,
+                std::iter::empty(),
+            )
+            .unwrap();
+            Hosted::from_config_with(&c.hosted().unwrap().unwrap(), &|_| Some("a-secret".into()))
+                .unwrap()
+                .owner
+        };
+        assert_eq!(
+            owner("owner_github = \"@TheOwner\"\n"),
+            Some(clax_store::identities::OwnerDesignation::github("TheOwner"))
+        );
+        assert_eq!(owner(""), None);
+    }
+
+    #[test]
     fn a_public_host_from_loopback_is_noted_once_and_only_off_cloudflare() {
         let peer = |p: &str| {
             let mut e = axum::http::Extensions::new();

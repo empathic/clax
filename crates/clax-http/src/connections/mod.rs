@@ -41,7 +41,7 @@ pub const MAX_FLOW_COOKIE: usize = 3_900;
 #[derive(Clone, Copy, Debug)]
 pub struct StartRequest<'a> {
     /// Where the provider sends the browser back to: the public origin and
-    /// [`Connection::callback_path`].
+    /// the connection's callback path ([`callback_path`]).
     pub redirect_uri: &'a str,
     /// The account the person named, for a connection that
     /// [`Connection::needs_handle`]: a handle (trimmed, without a leading
@@ -143,16 +143,12 @@ pub trait Connection: Send + Sync + std::fmt::Debug {
         false
     }
 
-    /// Where its callback is: `/auth/{id}/callback`.
-    fn callback_path(&self) -> String {
-        format!("/auth/{}/callback", self.id())
-    }
-
     /// The origin its provider sends the browser back to when the public
     /// origin is `origin` (normalized): `origin` itself, unless the
     /// protocol returns elsewhere (atproto's loopback client returns to
     /// `http://127.0.0.1:<port>` for `http://localhost:<port>`). A sign-in
-    /// starts on that origin, so that its flow cookie is the callback's.
+    /// starts on the public origin, where its flow cookie is set, and a
+    /// callback that arrives on another origin is sent back there.
     fn callback_origin(&self, origin: &str) -> String {
         origin.to_string()
     }
@@ -174,6 +170,14 @@ pub trait Connection: Send + Sync + std::fmt::Debug {
     /// [`ConnectionError::Flow`], [`ConnectionError::Denied`],
     /// [`ConnectionError::NoCode`] or [`ConnectionError::Upstream`].
     async fn finish(&self, req: FinishRequest<'_>) -> Result<VerifiedIdentity, ConnectionError>;
+}
+
+impl dyn Connection + '_ {
+    /// Where its callback is: [`callback_path`] of its ID, the only one
+    /// the daemon serves, so not a connection's to choose.
+    pub fn callback_path(&self) -> String {
+        callback_path(self.id())
+    }
 }
 
 /// A connection the daemon offers.
@@ -356,6 +360,12 @@ pub fn open_flow(token: &str, connection: &str, value: &str, now: i64) -> Option
     })
 }
 
+/// Where the callback of the connection with ID `id` is:
+/// `/auth/<id>/callback`.
+pub fn callback_path(id: &str) -> String {
+    format!("/auth/{id}/callback")
+}
+
 /// Whether `path` is a connection's route: `/auth/<id>` or
 /// `/auth/<id>/callback`, `<id>` a connection ID's shape
 /// ([`clax_core::config::connection_id_ok`]).
@@ -367,11 +377,27 @@ pub fn auth_route(path: &str) -> bool {
     clax_core::config::connection_id_ok(id)
 }
 
-/// `raw` as a sign-in hint: trimmed, a leading `@` dropped; a DID kept as
-/// it is, a handle lowercased; `None` when nothing is left, or for one of
-/// more than 2,048 bytes or with a space or control character.
+/// Whether `c` is an invisible format character that text copied from a
+/// page can carry: a zero-width character, a direction mark, embedding or
+/// isolate, a word joiner or a byte order mark. No handle or DID has one.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// `raw` as a sign-in hint: its invisible format characters dropped,
+/// trimmed, a leading `@` dropped; a DID otherwise kept as it is, a handle
+/// lowercased; `None` when nothing is left, or for one of more than 2,048
+/// bytes or with a space or control character.
 pub fn hint(raw: &str) -> Option<String> {
-    let h = raw.trim();
+    let visible: String = raw.chars().filter(|c| !invisible(*c)).collect();
+    let h = visible.trim();
     let h = h.strip_prefix('@').unwrap_or(h).trim();
     if h.is_empty() || h.len() > 2048 || h.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
@@ -462,6 +488,17 @@ mod tests {
     }
 
     #[test]
+    fn a_callback_path_is_the_route_served_for_its_connection() {
+        use clax_store::identities::GITHUB;
+        assert_eq!(callback_path(GITHUB), github::CALLBACK_PATH);
+        assert_eq!(
+            callback_path(bluesky::BLUESKY),
+            crate::atproto::CALLBACK_PATH
+        );
+        assert!(auth_route(&callback_path("acme")));
+    }
+
+    #[test]
     fn hints_are_lowercased_handles_or_dids_as_typed() {
         assert_eq!(
             hint(" @Alice.BSKY.social ").as_deref(),
@@ -469,7 +506,23 @@ mod tests {
         );
         assert_eq!(hint("did:plc:AbC").as_deref(), Some("did:plc:AbC"));
         assert_eq!(hint("@did:web:Ex.com").as_deref(), Some("did:web:Ex.com"));
-        for none in ["", " ", "@", "a b", "a\u{7}"] {
+        for pasted in [
+            "\u{2068}@alice.bsky.social\u{2069}",
+            "\u{202A} @alice.bsky.social\u{202C} ",
+            "@\u{200E}alice.\u{200B}bsky.social\u{2060}",
+            "\u{FEFF}alice.bsky.social",
+        ] {
+            assert_eq!(
+                hint(pasted).as_deref(),
+                Some("alice.bsky.social"),
+                "{pasted:?}"
+            );
+        }
+        assert_eq!(
+            hint("\u{2066}did:plc:AbC\u{2069}").as_deref(),
+            Some("did:plc:AbC")
+        );
+        for none in ["", " ", "@", "a b", "a\u{7}", "\u{200E}"] {
             assert_eq!(hint(none), None, "{none:?}");
         }
     }

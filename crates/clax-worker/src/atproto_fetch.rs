@@ -5,6 +5,10 @@
 //! read as a stream, cancelled once it passes the caller's cap, so an
 //! answer of any size is never held whole. Natively (the Worker crate's
 //! own tests) it is [`clax_http::atproto::default_fetch`].
+//!
+//! With `CLAX_TEST_ROUTES` = `1` the Worker answers `POST` [`TEST_PATH`]
+//! by sending one request through this transport (`test_route`), for
+//! `test-wasm.mjs`: the transport alone, without the resolver's guard.
 
 use clax_http::atproto::Fetch;
 use std::sync::Arc;
@@ -20,6 +24,48 @@ pub(crate) fn fetch() -> Arc<dyn Fetch> {
     {
         clax_http::atproto::default_fetch()
     }
+}
+
+/// The transport's test route (see the module docs).
+#[cfg(target_arch = "wasm32")]
+pub(crate) const TEST_PATH: &str = "/_worker/atproto-fetch";
+
+/// Sends the request the JSON body describes (`{"url", "max_body",
+/// "headers"?: {name: value}, "body"?}`, a `POST` when it has a `body`)
+/// through [`fetch`], and answers `{"status", "headers", "body"}`, or
+/// `{"error"}` with the [`clax_http::atproto::FetchError`]'s name and
+/// text. Only behind `CLAX_TEST_ROUTES`: it reaches any URL.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn test_route(mut req: worker::Request) -> worker::Result<worker::Response> {
+    use clax_http::atproto::{Method, Request};
+    use serde_json::{Value, json};
+    let ask: Value = req.json().await?;
+    let body = ask["body"].as_str().map(|b| b.as_bytes().to_vec());
+    let sent = Request {
+        method: if body.is_some() {
+            Method::Post
+        } else {
+            Method::Get
+        },
+        url: worker::Url::parse(ask["url"].as_str().unwrap_or_default())?,
+        headers: ask["headers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect(),
+        body,
+    };
+    let max = ask["max_body"].as_u64().unwrap_or_default() as usize;
+    let answer = match fetch().fetch(sent, max).await {
+        Ok(r) => json!({
+            "status": r.status,
+            "headers": r.headers.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "body": String::from_utf8_lossy(&r.body),
+        }),
+        Err(e) => json!({"error": format!("{e:?}")}),
+    };
+    worker::Response::from_json(&answer)
 }
 
 #[cfg(target_arch = "wasm32")]
