@@ -12,7 +12,7 @@ web shell (`web/shell/src/hosted/SignIn.svelte`).
 This design makes the account (the `viewers` row) Clax's own, and turns
 every external identity provider into a **connection** that attaches
 **identities** to accounts. GitHub is the first connection, unchanged in
-behaviour. Bluesky (AT Protocol OAuth) is the second. Another provider
+behavior. Bluesky (AT Protocol OAuth) is the second. Another provider
 plugs in as a further `Connection` and a further `Protocol`.
 
 The native daemon and the Worker run the same `clax-store`, `clax-http` and
@@ -68,7 +68,7 @@ them unblocks them.
   sign-in.
 - **I3** Rights come from the account.
 
-### Schema (migration 74)
+### Schema (`IDENTITIES_MIGRATION`)
 
 ```sql
 CREATE TABLE identities (
@@ -200,7 +200,8 @@ only what AT Protocol OAuth requires (`client_id`, `redirect_uris`,
 `token_endpoint_auth_method: "none"`, `dpop_bound_access_tokens: true`).
 Local development uses atproto's loopback client ID
 (`http://localhost?redirect_uri=…&scope=atproto`), which returns the
-browser to `127.0.0.1`; a sign-in on `localhost` starts there.
+browser to `127.0.0.1`; the callback there sends it on to `localhost`,
+where the sign-in started and ends.
 
 Every fetch to a host named by a handle, DID document or metadata goes
 through one resolver with a timeout, a size cap read no further than the
@@ -222,7 +223,7 @@ nonce retry, a `did:web` on a private address.
 ## Decisions
 
 1. The identity model lands with GitHub ported and no change in GitHub's
-   behaviour.
+   behavior.
 2. Sign-up is free through every connection, as through GitHub before this
    design (the owner's decision, 2026-12-14).
 3. Bluesky is a public atproto client: any PDS, through the guarded
