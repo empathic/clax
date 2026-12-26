@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import { TITLE_SHOWN_MAX, approveCapabilities, barText, claxName, claxTitles, pendingItems } from "./approval";
+import { TITLE_SHOWN_MAX, approveCapabilities, barText, claxName, claxTitles, closedNote, framedReader, letsShow, pendingItems } from "./approval";
 
 const SHA = "a".repeat(64);
 
@@ -94,6 +94,72 @@ describe("claxTitles", () => {
     const t = await claxTitles(["8r4m0nay3c5v", "7q3k9mzx2b4t", "8r4m0nay3c5v", "2b4t7q3k9mzx"]);
     expect([...t]).toEqual([["8r4m0nay3c5v", "Budget"]]);
     expect(urls.sort()).toEqual(["/api/artifacts?artifact=2b4t7q3k9mzx", "/api/artifacts?artifact=7q3k9mzx2b4t", "/api/artifacts?artifact=8r4m0nay3c5v"]);
+  });
+});
+
+describe("what a framed clax lets this one do", () => {
+  const [A, B, C, D] = ["7q3k9mzx2b4t", "8r4m0nay3c5v", "2b4t7q3k9mzx", "9mzx2b4t7q3k"];
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ["nothing declared", {}, false],
+    ["other capabilities alone", { db: {} }, false],
+    ["frame.sites alone, though it names this clax", { frame: { sites: [A] } }, false],
+    ["an empty share", { frame: { share: [] } }, false],
+    ["a share to another clax", { frame: { share: [C] } }, false],
+    ["a share to this clax among others", { frame: { share: [C, A] } }, true],
+    ["a share to any site", { frame: { share: "*" } }, true],
+    ["a share that is text naming this clax", { frame: { share: A } }, false],
+    ["a frame that is no object", { frame: null }, false],
+  ])("%s", (_, active, lets) => { expect(letsShow(active, A)).toBe(lets); });
+
+  const titles = new Map([[B, "Game"]]);
+  it.each<[string, string[], string[], string | null]>([
+    ["none that refuses", [B, C], [], null],
+    ["none listed", [], [B], null],
+    ["one, by its title and ID", [B, C], [B], `“Game” (${B}) does not yet let this clax show it, so its frame stays blocked. To change that, its maker or their agent must publish it with this clax's ID in frame.share:`],
+    ["one, by its ID alone", [C], [B, C], `${C} does not yet let this clax show it, so its frame stays blocked. To change that, its maker or their agent must publish it with this clax's ID in frame.share:`],
+    ["two", [B, C], [C, B], `“Game” (${B}), ${C} do not yet let this clax show them, so their frames stay blocked. To change that, the maker of each, or their agent, must publish it with this clax's ID in frame.share:`],
+  ])("the note names %s", (_, ids, closed, text) => {
+    expect(closedNote(ids, A, { titles, closed: new Set(closed) })).toEqual(text === null ? null : { text, id: A });
+  });
+
+  it("reads each framed clax once, and tells nothing of one it may not read, whose declaration is withheld, or whose read failed", async () => {
+    const urls: string[] = [];
+    const artifacts: Record<string, unknown> = {
+      [B]: { title: "Game", capabilities_in_force: {} },
+      [C]: { title: "Budget", capabilities_in_force: { frame: { share: [A] } } },
+      [D]: { title: null, capabilities_in_force: null },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url.endsWith("offline00000")) throw new TypeError("Failed to fetch");
+      const a = artifacts[url.slice("/api/artifacts/".length)];
+      return a ? new Response(JSON.stringify({ artifact: a, versions: [] })) : new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 });
+    }));
+    const read = framedReader(A);
+    const got = await read([B, C, D, "unknown00000", "offline00000", B]);
+    expect([...got.titles]).toEqual([[B, "Game"], [C, "Budget"]]);
+    expect([...got.closed]).toEqual([B]);
+    expect([...(await read([B, "unknown00000"])).closed]).toEqual([B]);
+    expect(urls.sort()).toEqual([B, C, D, "unknown00000", "offline00000"].map(id => `/api/artifacts/${id}`).sort());
+  });
+
+  it("reads again a clax whose read failed, and with a new reader one that has changed since", async () => {
+    let answer = (): Response => { throw new TypeError("Failed to fetch"); };
+    const fetched = vi.fn(async () => answer());
+    vi.stubGlobal("fetch", fetched);
+    const holding = (share: string[]) => () => new Response(JSON.stringify({ artifact: { title: "Game", capabilities_in_force: { frame: { share } } }, versions: [] }));
+    const read = framedReader(A);
+    expect(await read([B])).toEqual({ titles: new Map(), closed: new Set() });
+    answer = () => new Response(JSON.stringify({ error: { code: "internal", message: "no" } }), { status: 500 });
+    expect(await read([B])).toEqual({ titles: new Map(), closed: new Set() });
+    answer = holding([]);
+    expect(await read([B])).toEqual({ titles: new Map([[B, "Game"]]), closed: new Set([B]) });
+    answer = holding([A]);
+    expect((await read([B])).closed).toEqual(new Set([B]));
+    expect(fetched).toHaveBeenCalledTimes(3);
+    expect(await framedReader(A)([B])).toEqual({ titles: new Map([[B, "Game"]]), closed: new Set() });
   });
 });
 

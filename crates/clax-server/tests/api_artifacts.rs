@@ -648,6 +648,126 @@ async fn a_publish_warns_of_page_text_that_still_calls_window_claude() {
 }
 
 #[tokio::test]
+async fn a_publish_says_which_claxen_it_cannot_frame_and_what_to_change() {
+    let ts = TestServer::spawn().await;
+    let made = |v: &serde_json::Value| v["artifact"]["id"].as_str().unwrap().to_string();
+    let game = made(&ts.publish("Game", &[("index.html", "<p>game")]).await);
+    // A gallery that frames the game's shell address, set from a string in
+    // its script, and declares nothing.
+    let shell = format!("http://localhost:{}/a/{game}", ts.addr.port());
+    let gallery = |url: &str| {
+        format!(
+            "<!doctype html><iframe id=\"f\"></iframe><script>const games = [{{url: \"{url}\"}}]; f.src = games[0].url;</script>"
+        )
+    };
+    let body = |html: String, caps: serde_json::Value| json!({"contract": "clax@1.0", "capabilities": caps, "files": {"index.html": {"content": html}}});
+    let (s, v) = publish_body(&ts, None, 0, body(gallery(&shell), json!({}))).await;
+    assert_eq!(s, 201, "{v}");
+    let a = made(&v);
+    let root = format!("http://{}/", ts.site_host(&game));
+    let share =
+        format!("clax {game} must declare {{\"frame\":{{\"share\":[\"{a}\"]}}}} (or \"*\")");
+    let sites = format!(
+        "declare {{\"frame\":{{\"sites\":[\"{game}\"]}}}} in this clax's clax.json, which its person then approves in Clax"
+    );
+    let keep = format!("keep {{\"frame\":{{\"sites\":[\"{game}\"]}}}} declared in clax.json");
+    assert_eq!(
+        v["warnings"],
+        json!([format!(
+            "index.html: this page names clax {game} by its shell address, {shell}, which is for a link and is blocked in a frame. If this page shows it in an <iframe>: frame its site root, {root}; {sites}; and {share}, if it does not yet"
+        )])
+    );
+    // The game's site root, undeclared.
+    let (s, v) = publish_body(&ts, Some(&a), 1, body(gallery(&root), json!({}))).await;
+    assert_eq!(s, 201, "{v}");
+    let w = v["warnings"][0].as_str().expect("warned");
+    assert!(
+        w.contains("does not declare in frame.sites") && w.contains(&sites),
+        "{w}"
+    );
+    // Declared: what is left is the game's to share.
+    let declared = json!({"frame": {"sites": [game, "8r4m0nay3c5v"]}});
+    // Declared, but the script still sets the shell address.
+    let (s, v) = publish_body(&ts, Some(&a), 2, body(gallery(&shell), declared.clone())).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["warnings"].as_array().map(Vec::len), Some(1), "{v}");
+    let w = v["warnings"][0].as_str().unwrap();
+    assert!(
+        w.contains(&format!("by its shell address, {shell},")) && w.contains(&keep),
+        "{w}"
+    );
+    let (s, v) = publish_body(&ts, Some(&a), 3, body(gallery(&root), declared.clone())).await;
+    assert_eq!(s, 201, "{v}");
+    let unshared = json!([format!(
+        "clax {game} does not yet let this clax show it, so a frame of it is blocked: {share}"
+    )]);
+    assert_eq!(
+        v["warnings"], unshared,
+        "and the clax that does not exist is not mentioned"
+    );
+    // A publish that sends no declaration is held to the one it carries.
+    let carried = json!({"files": {"index.html": {"content": gallery(&root)}}});
+    let (s, v) = publish_body(&ts, Some(&a), 4, carried).await;
+    assert_eq!((s, &v["warnings"]), (201, &unshared), "{v}");
+    // Shared: nothing is left to say.
+    let shared = body("<p>game".into(), json!({"frame": {"share": [a]}}));
+    let (s, v) = publish_body(&ts, Some(&game), 1, shared).await;
+    assert_eq!(s, 201, "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
+    let (s, v) = publish_body(&ts, Some(&a), 5, body(gallery(&root), declared)).await;
+    assert_eq!(s, 201, "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn a_publish_is_told_of_an_undeclared_clax_whose_address_its_script_makes() {
+    let ts = TestServer::spawn().await;
+    let made = |v: &serde_json::Value| v["artifact"]["id"].as_str().unwrap().to_string();
+    let game = made(&ts.publish("Game", &[("index.html", "<p>game")]).await);
+    let page = |id: &str| {
+        format!(
+            "<iframe id=f></iframe><script>f.src = location.protocol + \"//\" + location.host.replace(/^[^.]+/, \"{id}\") + \"/\";</script>"
+        )
+    };
+    let body = |html: String, contract: &str| json!({"contract": contract, "capabilities": {}, "files": {"index.html": {"content": html}}});
+    let (s, v) = publish_body(&ts, None, 0, body(page(&game), "clax@1.0")).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["warnings"].as_array().map(Vec::len), Some(1), "{v}");
+    let starts = format!(
+        "index.html: this page names clax {game}, which this version does not declare in frame.sites"
+    );
+    assert!(
+        v["warnings"][0].as_str().unwrap().starts_with(&starts),
+        "{v}"
+    );
+    // A string that only looks like an ID names nothing.
+    let a = made(&v);
+    let (s, v) = publish_body(&ts, Some(&a), 1, body(page("8r4m0nay3c5v"), "clax@1.0")).await;
+    assert_eq!(s, 201, "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
+    // A legacy version may declare `frame` too, and is told of what it puts.
+    let (s, v) = publish_body(&ts, None, 0, body(page(&game), "claude@0.3")).await;
+    assert_eq!(s, 201, "{v}");
+    let said = v["warnings"].to_string();
+    assert!(said.contains(&starts), "{v}");
+    let legacy = made(&v);
+    let next = json!({"files": {"index.html": {"content": "<p>x"}, "game.html": {"content": page(&game)}}});
+    let (s, v) = publish_body(&ts, Some(&legacy), 1, next).await;
+    assert_eq!(s, 201, "{v}");
+    assert!(
+        v["warnings"]
+            .to_string()
+            .contains("game.html: this page names"),
+        "{v}"
+    );
+    // Not of what it carries.
+    let next = json!({"files": {"index.html": {"content": "<p>y"}}});
+    let (s, v) = publish_body(&ts, Some(&legacy), 2, next).await;
+    assert_eq!(s, 201, "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+#[tokio::test]
 async fn a_legacy_page_moved_to_clax_1_0_is_warned_of_its_carried_window_claude_calls() {
     let ts = TestServer::spawn().await;
     let a = ts

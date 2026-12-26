@@ -21,6 +21,8 @@
 
 use axum::http::{HeaderMap, header};
 
+pub use clax_core::framing::SiteFraming;
+
 /// A service worker script for any registration or update on a site host
 /// whose `Content-Security-Policy` setting is `self`: it installs, then
 /// unregisters itself, and handles no fetch. A page's own worker script
@@ -69,27 +71,6 @@ pub fn plain_host<'a>(req: &'a HeaderMap, fallback: &'a str) -> &'a str {
         .and_then(|h| h.to_str().ok())
         .filter(|h| plain(h))
         .unwrap_or(fallback)
-}
-
-/// Where a site's pages are served and who frames them, for [`site_policy`]:
-/// the shell's origins ([`crate::site_access::shell_origins`]), and the
-/// scheme, site domain and port every artifact's site origin is on here
-/// ([`crate::host::origin_of`]: `http`, `localhost` and the `Host`'s port
-/// on a local daemon; `https` and the site domain on a hosted one; an
-/// embedding app's content scheme and domain, with no port).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SiteFraming {
-    pub shells: Vec<String>,
-    pub scheme: String,
-    pub domain: String,
-    pub port: Option<u16>,
-}
-
-impl SiteFraming {
-    /// Artifact `id`'s site origin.
-    fn origin(&self, id: &clax_core::ArtifactId) -> String {
-        crate::host::origin_of(&self.scheme, &self.domain, id, self.port)
-    }
 }
 
 /// Which response of an artifact's site a policy is for ([`site_policy`]).

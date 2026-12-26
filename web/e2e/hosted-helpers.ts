@@ -105,3 +105,21 @@ export async function memberOf(browser: Browser, owner: Page, origin: string, na
   await page.waitForURL(`${origin}/`);
   return page;
 }
+
+/** An MCP client of agent token `token` on `origin`'s /mcp/json, named `name`: its tool calls, in its session. */
+export async function tokenAgent(origin: string, token: string, name: string) {
+  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` };
+  const rpc = async (id: number, method: string, params: unknown) => {
+    const r = await fetch(`${origin}/mcp/json`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+    expect(r.status, await r.clone().text()).toBe(200);
+    return r;
+  };
+  const init = await rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name, version: "1" } });
+  headers["mcp-session-id"] = init.headers.get("mcp-session-id")!;
+  return {
+    async call(tool: string, args: unknown): Promise<{ isError?: boolean; text: string }> {
+      const r = await (await rpc(2, "tools/call", { name: tool, arguments: args })).json();
+      return { isError: r.result?.isError, text: (r.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("") };
+    },
+  };
+}

@@ -1870,7 +1870,8 @@ impl Store {
     /// [`Store::publish_version_async`] journaled as `entry` in the
     /// version's own transaction (ClaxBot's `draft.publish`): the journal's
     /// answer when it holds `entry`'s key, publishing nothing; else the
-    /// version and its entry, `{version}`, together.
+    /// version and its entry, `{version, warnings?}`, together: `warnings`
+    /// is `p`'s ([`ValidatedPublish::warnings`]), left out when it has none.
     ///
     /// # Errors
     /// [`Store::publish_version_async`]'s; `key_reused`.
@@ -1912,7 +1913,11 @@ impl Store {
             |tx, n| {
                 guard(&super::bot_runs::Tx(tx))?;
                 self.record_key_in(tx, &p, id, n)?;
-                self.journal_in(tx, entry, serde_json::json!({"version": n}))
+                let mut made = serde_json::json!({"version": n});
+                if !p.warnings.is_empty() {
+                    made["warnings"] = serde_json::json!(p.warnings);
+                }
+                self.journal_in(tx, entry, made)
             },
         )
         .await

@@ -1306,16 +1306,16 @@ interface Done {
         );
         assert_eq!(
             changed("- {kind}\n", "- {kind}\n- {rules.db}\n"),
-            "line 18: unknown slot `{rules.db}`: the surface has no namespace `db` with rules"
+            "line 19: unknown slot `{rules.db}`: the surface has no namespace `db` with rules"
         );
         assert_eq!(
             changed("{clax.page_contract}", "{clax.contract}"),
-            "line 27: unknown slot `{clax.contract}`: the slots of the surface `clax`'s own are \
+            "line 28: unknown slot `{clax.contract}`: the slots of the surface `clax`'s own are \
              `{clax.page_contract}`"
         );
         assert_eq!(
             changed("--- opener brief ---\n", "--- opener triage ---\n"),
-            "line 43: an opener for `triage`, which is no kind of the surface"
+            "line 44: an opener for `triage`, which is no kind of the surface"
         );
         assert_eq!(
             changed("publish({{note, addresses}})", "publish({note, addresses})"),
@@ -1330,18 +1330,18 @@ interface Done {
         );
         assert_eq!(
             changed("```\n{surfaces}\n", "{surfaces}\n```\n"),
-            "line 33: `{surfaces}` is the system section's last line, alone on it: anywhere \
+            "line 34: `{surfaces}` is the system section's last line, alone on it: anywhere \
              else, a run with other surfaces or a run with none would lose an empty line \
              between two paragraphs or have one too many"
         );
         assert_eq!(
             changed("```json\n{request}\n```\n", ""),
-            "line 35: the request section has no `{request}` slot: without it a run would not \
+            "line 36: the request section has no `{request}` slot: without it a run would not \
              be sent its request"
         );
         assert_eq!(
             changed("--- request ---\n", "--- request --- \n"),
-            "line 35: a header with white space after it: a header is `--- <name> ---`, with \
+            "line 36: a header with white space after it: a header is `--- <name> ---`, with \
              plain spaces, and nothing else on its line"
         );
         // The slots the file has, each where the module's table says.
