@@ -13,7 +13,9 @@
 # With no version it prints the current release (origin's newest vX.Y.Z
 # tag, or origin/prod's version when that is newer), the versions origin's
 # prod and main are at (and main's pin), any release pull request open
-# into prod, what is unfinished of the release before (see "The release
+# into prod, how far Deploy prod has got with the release on origin/prod
+# (its jobs unless all passed, each approval it waits for and where to give
+# it, the carry and the Pi package), what is unfinished of the release before (see "The release
 # before" below), and the next patch, minor and major versions, as the
 # commands that cut them; it
 # changes nothing (it fetches origin's main and prod).
@@ -741,6 +743,60 @@ changelog() {
         tell "  no changelog could be made, so the pull request's body has none: $text" >&2
     fi
 }
+# --- how far a merged release has got ------------------------------------------
+
+# approvals RUN-ID URL INDENT: one line for each environment whose approval the
+# run waits for, with the address to give it at.
+approvals() {
+    local env in="${3:-}"
+    while IFS= read -r env; do
+        [ -n "$env" ] || continue
+        say "$in  WAITING FOR YOUR APPROVAL ($env): open $2 and choose Review deployments"
+    done < <(gh api "repos/$GH_REPO/actions/runs/$1/pending_deployments" --jq '.[].environment.name' 2> /dev/null || true)
+}
+# progress URL VERSION [INDENT]: how far the Deploy prod run at URL, releasing
+# VERSION, has got: each of its jobs that has started (unless all of them
+# passed), every approval it or the Pi package's publish run waits for, the
+# carry's pull request, and the Pi package's publish run (the newest one
+# started after the Deploy prod run). It reads GitHub and changes nothing;
+# what cannot be read is left out.
+progress() {
+    local url="$1" v="$2" in="${3:-}" id out started line carry pi pi_state pi_url
+    id="${url##*/}"
+    out="$(gh run view "$id" --json createdAt,jobs --jq '.createdAt, (.jobs[] | select(.name != "drift")
+        | "\(.name): \(if .status == "in_progress" then "running" elif .status != "completed" then "waiting"
+            elif .conclusion == "success" then "done" elif .conclusion == "skipped" then "skipped"
+            else "FAILED (\(.conclusion))" end)")' 2> /dev/null)" || return 0
+    started="${out%%$'\n'*}"
+    if grep -v -E ': done$|^$' <<< "${out#*$'\n'}" > /dev/null; then
+        say "${in}Deploy prod's jobs so far:"
+        while IFS= read -r line; do
+            [ -n "$line" ] && say "$in  $line"
+        done <<< "${out#*$'\n'}"
+    fi
+    approvals "$id" "$url" "$in"
+    carry="$(gh pr list --head "carry/$v" --state all --limit 1 --json state,url --jq '.[0] // empty | "\(.state) \(.url)"' 2> /dev/null)" || carry=""
+    case "$carry" in
+        "") ;;
+        MERGED\ *) say "${in}The carry into main: merged (${carry#* })" ;;
+        OPEN\ *) say "${in}The carry into main: open, waiting for its checks (${carry#* })" ;;
+        *) say "${in}The carry into main: closed without merging (${carry#* })" ;;
+    esac
+    pi="$(gh run list --workflow publish-pi.yml --limit 10 --json createdAt,status,conclusion,url \
+        --jq "[.[] | select(.createdAt > \"$started\")][0] // empty | \"\\(.status)/\\(.conclusion // \"\") \\(.url)\"" 2> /dev/null)" || pi=""
+    [ -n "$pi" ] || return 0
+    pi_state="${pi%% *}"
+    pi_url="${pi#* }"
+    case "$pi_state" in
+        completed/success) say "${in}The Pi package: published ($pi_url)" ;;
+        completed/*) say "${in}The Pi package: its publish run ended ${pi_state#completed/} ($pi_url)" ;;
+        waiting/*)
+            say "${in}The Pi package: not published yet"
+            approvals "${pi_url##*/}" "$pi_url" "$in" ;;
+        *) say "${in}The Pi package: publishing ($pi_url)" ;;
+    esac
+}
+
 # --- no version: the current release and the next ones ------------------------------
 
 # The patch, minor and major versions after X.Y.Z $1.
@@ -751,7 +807,7 @@ next_versions() {
 }
 # Prints the current release and the versions that may follow it.
 versions() {
-    local remote t url newest prod_v main_v main_pin cur open patch minor major r
+    local remote t url newest prod_v main_v main_pin cur open patch minor major r run
     resolve_repo
     if [ "${#PROBLEMS[@]}" -gt 0 ]; then say "release.sh: ${PROBLEMS[0]}"; exit 1; fi
     g fetch --quiet --no-tags origin main "$PROD" || { say "release.sh: cannot fetch main and $PROD from origin"; exit 1; }
@@ -771,6 +827,15 @@ versions() {
         say "  origin/$PROD: ${prod_v:-?}"
     fi
     say "  origin/main: ${main_v:-?}, the plugins pinned to ${main_pin:-nothing}"
+    run="$(deploy_run "$(g rev-parse "origin/$PROD")" 2> /dev/null)" || run=""
+    if [ -n "$run" ] && [ -n "$prod_v" ]; then
+        case "${run%% *}" in
+            completed/success) say "  Deploy prod, releasing $prod_v: passed (${run#* })" ;;
+            completed/*) say "  Deploy prod, releasing $prod_v: ended ${run%% *} (${run#* })" ;;
+            *) say "  Deploy prod, releasing $prod_v: running (${run#* })" ;;
+        esac
+        progress "${run#* }" "$prod_v" "  "
+    fi
     open="$(gh pr list --base "$PROD" --state open --json headRefName,url \
         --jq '.[] | select(.headRefName | startswith("release/")) | "\(.headRefName) \(.url)"' 2>/dev/null)" || open=""
     while read -r t url; do
@@ -859,6 +924,7 @@ released() {
     say ""
     say "origin/$PROD is at $V: its merge releases it, in GitHub Actions (Deploy prod), with nothing to"
     say "run here. The run: ${url:-none on $PROD_TIP yet (gh run list --workflow deploy-prod.yml --repo $GH_REPO)}"
+    if [ -n "$url" ]; then progress "$url" "$V"; fi
 }
 
 learn_weights

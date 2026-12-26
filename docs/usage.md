@@ -1845,8 +1845,15 @@ one's push depends on them (`crates/clax-worker/README.md`).
 `just release` runs `scripts/release.sh` as it is (no build system in
 between). With no version, it prints the current release, the versions
 `origin/prod` and `origin/main` are at (with `main`'s pin), any release
-pull request open into `prod`, what is unfinished of the release before,
-and the next patch, minor and major versions, and changes nothing. Given a version, the steps run in order, each once the one before
+pull request open into `prod`, how far Deploy prod has got with the release
+on `origin/prod`, what is unfinished of the release before,
+and the next patch, minor and major versions, and changes nothing. How far
+Deploy prod has got is its run's address, its jobs unless all of them
+passed, the carry's pull request, the Pi package's publish run, and a line
+"WAITING FOR YOUR APPROVAL" with the address to open for each approval
+that run or the Pi package's publish run waits for (the `production`
+deploy, the `npm` publish); `just release <version>` prints the same for a
+release that is merged already. Given a version, the steps run in order, each once the one before
 it is done, and the dry run lists them, with Deploy prod's jobs after the
 merge and which of them run at once. Until `origin/prod`'s version is the
 release's, it prepares the pull request (steps 2-9), in a worktree of its

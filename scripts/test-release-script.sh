@@ -111,7 +111,9 @@ case "$1 $2" in
     "pr list")
         # By --head, "STATE URL"; else the open release pull requests'
         # "BRANCH URL".
-        if [ -n "$(flag --head "$@")" ]; then cat "$S/pr" 2>/dev/null || true
+        # A carry's, by --head carry/X.Y.Z: "STATE URL" from $FAKE_STATE/carry-pr.
+        if case "$(flag --head "$@")" in carry/*) true ;; *) false ;; esac; then cat "$S/carry-pr" 2>/dev/null || true
+        elif [ -n "$(flag --head "$@")" ]; then cat "$S/pr" 2>/dev/null || true
         elif read -r state url < "$S/pr" 2>/dev/null && [ "$state" = OPEN ]; then echo "release/0.6.0 $url"; fi ;;
     "pr create")
         # $FAKE_STATE/pr-create-fail: GitHub refuses it.
@@ -132,8 +134,17 @@ case "$1 $2" in
                 else
                     echo ""
                 fi ;;
+            # The Pi package's publish run, "STATUS/CONCLUSION URL", or nothing.
+            publish-pi.yml) cat "$S/pi-run" 2>/dev/null || true ;;
             *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
         esac ;;
+    # A run's start and its jobs, as the --jq filter prints them, from
+    # $FAKE_STATE/run-view; none there, and the run cannot be read.
+    "run view") cat "$S/run-view" 2>/dev/null || exit 1 ;;
+    # The environments run N waits for, from $FAKE_STATE/pending-N.
+    "api repos/$GH_REPO/actions/runs/"*"/pending_deployments")
+        id="${2#repos/"$GH_REPO"/actions/runs/}"
+        cat "$S/pending-${id%/pending_deployments}" 2>/dev/null || true ;;
     *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
 esac
 SH
@@ -1026,6 +1037,41 @@ case_42() {
         && has "just release 0.6.1    a patch" && ! has "under way"; then
         pass "with no version, prod's merged release counts before its tag, and it says the release is unfinished"
     else fail "with no version, prod merged before its tag (rc=$rc: $(cat "$C/out"))"; fi
+    # Deploy prod's run on prod's tip, waiting for the deploy's approval.
+    run_url="https://github.com/empathic/clax-test/actions/runs/401"
+    echo "in_progress/ $run_url" > "$FAKE_STATE/deploy-run-state"
+    printf '%s\n' 2026-01-01T00:00:00Z "candidate: done" "deploy: waiting" > "$FAKE_STATE/run-view"
+    echo production > "$FAKE_STATE/pending-401"
+    release; rc=$?
+    if [ "$rc" = 0 ] && has "  Deploy prod, releasing 0.6.0: running ($run_url)" \
+        && has "  Deploy prod's jobs so far:" && has "    candidate: done" && has "    deploy: waiting" \
+        && has "    WAITING FOR YOUR APPROVAL (production): open $run_url and choose Review deployments" \
+        && ! has "The carry into main" && ! has "The Pi package"; then
+        pass "with no version, it lists Deploy prod's jobs and the approval the deploy waits for, with its address"
+    else fail "with no version, Deploy prod waiting for approval (rc=$rc: $(cat "$C/out"))"; fi
+    # Passed, the carry merged, the Pi package's own run waiting for npm's approval.
+    pi_url="https://github.com/empathic/clax-test/actions/runs/402"
+    echo "completed/success $run_url" > "$FAKE_STATE/deploy-run-state"
+    printf '%s\n' 2026-01-01T00:00:00Z "candidate: done" "deploy: done" "pi: done" > "$FAKE_STATE/run-view"
+    rm "$FAKE_STATE/pending-401"
+    echo "MERGED https://github.com/empathic/clax-test/pull/8" > "$FAKE_STATE/carry-pr"
+    echo "waiting/ $pi_url" > "$FAKE_STATE/pi-run"
+    echo npm > "$FAKE_STATE/pending-402"
+    o tag v0.6.0 prod
+    release; rc=$?
+    if [ "$rc" = 0 ] && has "  Deploy prod, releasing 0.6.0: passed ($run_url)" && ! has "jobs so far" \
+        && has "  The carry into main: merged (https://github.com/empathic/clax-test/pull/8)" \
+        && has "  The Pi package: not published yet" \
+        && has "    WAITING FOR YOUR APPROVAL (npm): open $pi_url and choose Review deployments"; then
+        pass "with no version, it names the carry and the approval the Pi package's publish run waits for"
+    else fail "with no version, the Pi package waiting for approval (rc=$rc: $(cat "$C/out"))"; fi
+    echo "completed/success $pi_url" > "$FAKE_STATE/pi-run"
+    touch "$FAKE_STATE/deploy-run"
+    release 0.6.0; rc=$?
+    if [ "$rc" = 0 ] && has "The run: $run_url" && has "The carry into main: merged" && has "The Pi package: published ($pi_url)" \
+        && ! has "WAITING"; then
+        pass "a merged release's own run names the carry and the published Pi package"
+    else fail "a merged release's run, the Pi package published (rc=$rc: $(cat "$C/out"))"; fi
     release --i-know-what-i-am-doing; rc=$?
     if [ "$rc" = 2 ]; then pass "the act flag with no version is a usage error"
     else fail "the act flag with no version (rc=$rc: $(cat "$C/out"))"; fi
