@@ -9615,6 +9615,12 @@ than the user's (the kept registration, or the copy `init` installs), the
 detail names the two copies in that project and the `pi remove -l` command.
 An entry Pi counts as the same package as the user's adds no note.
 
+`clax init --stop-if-installed` fails instead of keeping such a
+registration. It checks each harness whose CLI is on `PATH` before it
+writes the marketplace or changes any harness. When a harness would keep a registration, it exits
+1, names each such harness with the detail above, and changes nothing.
+`just install` runs `clax init --stop-if-installed`.
+
 `clax uninit` removes the registrations, then deletes `~/.clax/marketplace/`
 unless a harness's registry still refers to it or cannot be read. Both
 commands hold `~/.clax/init.lock` and run each harness CLI in the home

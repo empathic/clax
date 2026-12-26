@@ -195,6 +195,11 @@ pub struct Args {
     /// terminal and otherwise adds nothing.
     #[arg(long)]
     pub yes: bool,
+    /// Fail before any harness changes when a harness already loads the
+    /// plugin from a registration `init` does not own (Pi's npm or git
+    /// package), which `init` would keep instead of adding this binary's copy.
+    #[arg(long)]
+    pub stop_if_installed: bool,
 }
 
 /// One harness command; a failure of a `required` one fails the harness.
@@ -1340,6 +1345,27 @@ fn run(cli: &crate::Cli, home: &Home, a: &Args, install: bool) -> anyhow::Result
         cwd: std::env::current_dir().ok(),
     };
     let root = home.root().join("marketplace");
+    let present = || {
+        HARNESSES
+            .iter()
+            .filter(|h| a.agents.is_empty() || a.agents.iter().any(|n| n == h.name))
+            .filter(|h| on_path(h.cli).is_some())
+    };
+    if install && a.stop_if_installed {
+        let kept: Vec<String> = present()
+            .filter_map(|h| {
+                let add = (h.additions)(&ctx, &root);
+                add.keep
+                    .then(|| format!("{}: {}", h.name, add.notes.join("; ")))
+            })
+            .collect();
+        if !kept.is_empty() {
+            anyhow::bail!(
+                "--stop-if-installed: a harness keeps a copy of the plugin that init does not own, so nothing was changed.\n{}",
+                kept.join("\n")
+            );
+        }
+    }
     if install {
         crate::plugins::materialize(&root)?;
     }
