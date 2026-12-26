@@ -79,6 +79,7 @@ pub(crate) fn publish_thread(ctx: &clax_realtime::feedback::FeedbackCtx, st: &St
             ctx.events.publish(Event::Thread {
                 artifact_id: t.artifact_id.clone(),
                 thread: view,
+                report: t.queue_id.is_some(),
             });
         }
         Err(e) => {
@@ -1664,6 +1665,7 @@ pub async fn send_batch(
                 ctx.events.publish(Event::Thread {
                     artifact_id: t.artifact_id.clone(),
                     thread: view.clone(),
+                    report: t.queue_id.is_some(),
                 });
             }
             let views = vis.filter_threads(st, &sent, ctx.codex_push(), with_path)?;

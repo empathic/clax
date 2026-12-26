@@ -48,6 +48,17 @@ impl Public {
         Public::set_up(ts, clock).await
     }
 
+    /// [`Public::new`] that answers feedback polls as a Clax from before
+    /// they told of changed threads (`changed`): its polls hear no event.
+    pub async fn before_notices() -> Public {
+        let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
+        let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), |s| {
+            assert!(s.events.set_tap("subscribers", Arc::new(|_| {})));
+        })
+        .await;
+        Public::set_up(ts, clock).await
+    }
+
     /// [`Public::new`] serving each artifact's site under `domain`
     /// (`<id>.<domain>:<its port>`), which its discovery names.
     pub async fn with_site_domain(domain: &str) -> Public {

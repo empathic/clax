@@ -75,6 +75,10 @@
 //     refuses them; a request of
 //     that path that is no upgrade is the instance's; and deleting the
 //     artifact closes its sockets 4410.
+// 14. a feedback long-poll that mirrors (`mirror=true`), waiting in one
+//     request of the instance's, is answered by another request that starts
+//     a thread sent to no agent: `changed` names the artifact and nothing
+//     else; an agent's own poll waiting beside it ends with nothing.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -374,6 +378,8 @@ async function run() {
     // 10. An app host room socket of a session that minted no site code.
     // 13. The live sockets, before 10 ends the owner's session.
     await liveSockets({ mode, port, host, origin, owner, shell, ada, counted });
+    // 14. A mirroring feedback poll, woken by another request.
+    await mirrorWoken({ mode, port, host, origin, owner, ada });
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
   } finally {
     await w.stop();
@@ -827,6 +833,47 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
     check(delta(after, "views") === 1, "per clax: the view reached the instance in one batch from the clax's alarm, and the next alarm sent none", { before, after });
     await oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, counted });
   }
+}
+
+/** 14: a thread sent to no agent answers a waiting `mirror=true` poll,
+ * and not an agent's own. */
+async function mirrorWoken({ mode, port, host, origin, owner, ada }) {
+  const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Buoys", files: { "index.html": { content: "<h1>Buoys</h1>", encoding: "utf8" } } });
+  check(made.status === 201, `${mode}: Buoys is published`, made.text.slice(0, 300));
+  const aid = made.json.artifact.id;
+  // Sessions of a harness whose answer says that a poll of theirs waits.
+  const session = async (name) => {
+    const r = await owner("POST", "/api/sessions", { harness: "antigravity", harness_session_id: `mirror-${name}`, cwd: "/tmp" });
+    const sid = r.json?.session?.id;
+    check(sid, `${mode}: session ${name} is registered`, r.text.slice(0, 300));
+    const w = await owner("PUT", `/api/sessions/${sid}/watches/${aid}`, {});
+    check(w.status === 200, `${mode}: session ${name} watches it`, w.text.slice(0, 300));
+    return sid;
+  };
+  const poll = (sid, wait, query = "") => owner("GET", `/api/sessions/${sid}/feedback?tier=wait&wait=${wait}${query}`);
+  const waits = (sid) =>
+    until("the poll waits", async () => (await owner("GET", `/api/sessions/${sid}`)).json?.push?.available === true);
+  const [mirror, agent] = [await session("mirror"), await session("agent")];
+  const idle = await poll(mirror, 0, "&mirror=true");
+  check(idle.status === 200 && !("changed" in idle.json), `${mode}: with nothing changed a mirroring poll says nothing`, idle.text.slice(0, 300));
+  // One poll at a time: both are waiting before the thread is made.
+  const mirroring = poll(mirror, 60, "&mirror=true");
+  await waits(mirror);
+  const plain = poll(agent, 10);
+  await waits(agent);
+  const boundary = "buoys-boundary";
+  const field = (name, value) => `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+  const form = `${field("anchor", '{"kind":"artifact"}')}${field("body", "Between people")}${field("version", "1")}--${boundary}--\r\n`;
+  const thread = await send(port, "POST", `/api/artifacts/${aid}/threads`, { host, origin, "sec-fetch-site": "same-origin", cookie: `clax_session=${ada}`, "content-type": `multipart/form-data; boundary=${boundary}` }, form);
+  check(thread.status === 201 && thread.json.thread.sent_to_agent === false, `${mode}: the owner starts a thread sent to no agent`, thread.text.slice(0, 300));
+  const told = await mirroring;
+  check(
+    told.status === 200 && JSON.stringify(told.json.changed) === JSON.stringify([aid]) && told.json.feedback.length === 0 && told.json.text === null,
+    `${mode}: the mirroring poll another request holds is told the artifact changed, and nothing else`,
+    told.text.slice(0, 500),
+  );
+  const none = await plain;
+  check(none.status === 200 && !("changed" in none.json) && none.json.feedback.length === 0 && none.json.text === null, `${mode}: the agent's own poll ends with nothing`, none.text.slice(0, 500));
 }
 
 async function main() {

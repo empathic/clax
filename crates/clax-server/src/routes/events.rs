@@ -204,6 +204,7 @@ pub async fn events(
                 | Event::SiteAccess { .. }
                 | Event::SiteRows { .. }
                 | Event::Access { .. }
+                | Event::AgentReading { .. }
         ) {
             return false;
         }

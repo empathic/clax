@@ -14,15 +14,16 @@ use clax_core::model::Artifact;
 use clax_core::questions::render_late;
 use clax_core::surface::ActKind;
 use clax_core::working::Clock;
-use clax_core::{CoreError, Tier};
-use clax_http::agent::{FeedbackAck, FeedbackNotices, FeedbackPoll, TokenOrAgent};
+use clax_core::{ArtifactId, CoreError, Tier};
+use clax_http::agent::{FeedbackAck, FeedbackNotices, FeedbackPoll, ReadRights, TokenOrAgent};
 #[cfg(debug_assertions)]
 use clax_http::auth::RequireToken;
 use clax_http::error::ApiError;
 use clax_http::state::AppState;
-use clax_realtime::feedback::FollowKind;
 use clax_realtime::feedback::apply;
+use clax_realtime::feedback::{FeedbackWaiters, FollowKind};
 use clax_realtime::questions::QuestionWaiters;
+use clax_realtime::subscribers::{Kind, Subscription};
 use clax_rt::time::Instant;
 use clax_store::feedback::Reach;
 use clax_store::questions::Status;
@@ -283,6 +284,47 @@ pub struct FeedbackQuery {
     resends: Option<bool>,
     /// The person typed a prompt (Claude Code's prompt hook).
     prompt: Option<bool>,
+    /// The caller keeps a copy of the threads of the artifacts the session
+    /// watches (another Clax's sync): it is told of their changes.
+    mirror: Option<bool>,
+}
+
+/// Subscribes session `sid`, which keeps a copy of the threads of the
+/// artifacts it watches, to their changes, waking its polls, as an agent
+/// with `rights` may read them; the artifacts it has a notice of already.
+fn mirrored_changes(
+    st: &Store,
+    waiters: &FeedbackWaiters,
+    sid: &str,
+    rights: ReadRights,
+) -> clax_core::Result<Vec<String>> {
+    let person = st.get_session(sid)?.and_then(|s| s.person);
+    let session = sid.to_string();
+    let reads = move |st: &Store, about: Option<&str>| -> Vec<String> {
+        // A store that fails here tells nothing: the caller's own reads
+        // from time to time find what a notice did not say.
+        let watched = st.list_watches(&session).unwrap_or_default();
+        watched
+            .into_iter()
+            .map(|w| w.artifact_id)
+            .filter(|aid| about.is_none_or(|a| a == aid))
+            .filter(|aid| {
+                ArtifactId::parse(aid)
+                    .and_then(|id| st.get_artifact(&id))
+                    .is_ok_and(|a| a.is_some_and(|a| rights.reads_threads(&a)))
+            })
+            .collect()
+    };
+    waiters.subscribers.subscribe(
+        sid,
+        Subscription {
+            kind: Kind::Mirror,
+            person,
+            reads: std::sync::Arc::new(reads),
+            wake: waiters.get(sid),
+        },
+    );
+    Ok(waiters.subscribers.take(st, sid))
 }
 
 /// Returns `{feedback, answers, text, waited_s}` as soon as rows exist for
@@ -332,6 +374,14 @@ pub struct FeedbackQuery {
 /// over, and in-band tiers acknowledge them; such rows are not resent.
 /// `resends=false` leaves out resend-eligible rows. A daemon that begins
 /// shutting down answers empty at once.
+/// `mirror=true` on a `tier=wait` poll says the session keeps a copy of
+/// the threads of the artifacts it watches (another Clax's sync): the poll
+/// also answers when any thread of one changes, sent to an agent or not,
+/// with the artifacts' IDs alone in `changed`
+/// ([`clax_realtime::subscribers`], [`mirrored_changes`]). A change between
+/// two polls answers the next at once. No other poll learns of such a
+/// change or holds `changed`.
+///
 /// An unknown session is 404; an ended one is 400 `unknown_session`, answered
 /// before any wait. A session that ends during the wait answers empty at the
 /// deadline.
@@ -360,6 +410,7 @@ pub async fn poll(
             .ok_or_else(|| ApiError::bad_request("invalid_tier", format!("unknown tier '{t}'")))?,
     };
     let prompt = q.prompt.unwrap_or(false);
+    let mirror = q.mirror.unwrap_or(false) && tier == Tier::Wait;
     let artifact = match q.artifact.as_deref() {
         Some(raw) => Some(a.named_artifact(&s, raw).await?.as_str().to_string()),
         None => None,
@@ -454,7 +505,7 @@ pub async fn poll(
         let audit = audit_now;
         let (view_now, readable_rights) = (view.clone(), rights_now.clone());
         let base = base.clone();
-        let (taken, (answers, late)) = s
+        let (taken, (answers, late), changed) = s
             .store_call(move |st| {
                 let rights = readable_rights;
                 let readable = |a: &Artifact| rights.allows(a);
@@ -464,17 +515,23 @@ pub async fn poll(
                 };
                 let taken = st.take_feedback_readable(&audit, &t, &base, &view_now, readable)?;
                 if taken.stale {
-                    return Ok((taken, Default::default()));
+                    return Ok((taken, Default::default(), Vec::new()));
                 }
                 // Its states go out once the poll has answered (below).
                 clax_realtime::feedback::wake(&ctx, st, &taken.touched);
                 clax_realtime::working::renew_for_tier(&ctx, &t.session_id, t.tier);
                 if t.tier == Tier::Queue {
-                    return Ok((taken, Default::default()));
+                    return Ok((taken, Default::default(), Vec::new()));
                 }
                 clax_realtime::working::mark_items(&ctx, &audit, st, &t.session_id, &taken.items)?;
                 let late = late_answers(st, &t.session_id, &held, &*clock)?;
-                Ok((taken, late))
+                // Last, as what it takes is handed over once.
+                let changed = if mirror {
+                    mirrored_changes(st, &ctx.waiters, &t.session_id, rights.clone())?
+                } else {
+                    Vec::new()
+                };
+                Ok((taken, late, changed))
             })
             .await?;
         vis = Some(view);
@@ -505,6 +562,7 @@ pub async fn poll(
         if !items.is_empty()
             || !placeholders.is_empty()
             || !answers.is_empty()
+            || !changed.is_empty()
             || note.is_some()
             || expired
             || Instant::now() >= deadline
@@ -542,6 +600,9 @@ pub async fn poll(
             });
             if !placeholders.is_empty() {
                 out["withheld"] = json!(placeholders);
+            }
+            if !changed.is_empty() {
+                out["changed"] = json!(changed);
             }
             if let Some(n) = note {
                 out["notes"] = json!([n]);

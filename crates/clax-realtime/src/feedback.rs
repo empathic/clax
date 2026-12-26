@@ -2,11 +2,13 @@
 //! wake-ups). The JSON view of a thread, and what an agent channel may see
 //! of it, are the HTTP layer's `views::thread`.
 
+use crate::subscribers::Subscribers;
 use clax_core::feedback::FeedbackState;
 #[cfg(debug_assertions)]
 use clax_core::feedback::Tier;
 use clax_core::feedback::Touched;
 use clax_core::{Event, EventBus};
+use clax_store::approvals::Approval;
 use clax_store::{DeliveryViewer, Store};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,6 +30,9 @@ pub struct FeedbackWaiters {
     /// before that poll drops it.
     notes: Mutex<HashMap<String, String>>,
     active: Mutex<HashMap<String, usize>>,
+    /// The sessions whose polls learn of committed events, each woken by
+    /// its own `Notify` above.
+    pub subscribers: Arc<Subscribers>,
     /// Notified whenever a `wait_for_feedback` long-poll starts or ends.
     changed: Notify,
     /// Debug builds: how many of each session's `wait_for_feedback` polls
@@ -62,6 +67,7 @@ impl FeedbackWaiters {
     /// map holds only sessions that may still poll.
     pub fn forget(&self, session_id: &str) {
         self.notes.lock().unwrap().remove(session_id);
+        self.subscribers.unsubscribe(session_id);
         if let Some(n) = self.notifies.lock().unwrap().remove(session_id) {
             n.notify_waiters();
         }
@@ -511,9 +517,29 @@ pub fn publish_states_after(ctx: &FeedbackCtx, touched: Touched) {
 /// the owner): to the owner, those two and that content's co-authors
 /// ([`clax_store::Delivery::decision_people`]) alone, each as they read it. A
 /// decision stamps no row, and no one else reads a held state, so no one
-/// else hears of it (spec §10).
-pub fn publish_decision(ctx: &FeedbackCtx, st: &Store, touched: &Touched, parties: &[String]) {
+/// else hears of it (spec §10). `approval`, the one the decision made or
+/// revoked (none: a decline, which lets nothing through), is announced as
+/// what its approver's agents may read having changed
+/// ([`Event::AgentReading`]), delivery rows or not.
+pub fn publish_decision(
+    ctx: &FeedbackCtx,
+    st: &Store,
+    touched: &Touched,
+    parties: &[String],
+    approval: Option<&Approval>,
+) {
     publish(ctx, st, touched, Some(parties));
+    if let Some(a) = approval {
+        // An approval of a thread names the thread alone.
+        let artifact_id = a.artifact_id.clone().or_else(|| {
+            let t = st.get_thread(a.thread_id.as_deref()?).ok()??;
+            Some(t.artifact_id)
+        });
+        ctx.events.publish(Event::AgentReading {
+            artifact_id,
+            approver: a.approver.clone(),
+        });
+    }
 }
 
 fn publish(ctx: &FeedbackCtx, st: &Store, touched: &Touched, parties: Option<&[String]>) {
@@ -632,8 +658,10 @@ pub fn apply_decision(
     touched: &Touched,
     approver: Option<&str>,
     author: &str,
+    approval: Option<&Approval>,
 ) {
-    publish_decision(ctx, st, touched, &decision_parties(approver, author));
+    let parties = decision_parties(approver, author);
+    publish_decision(ctx, st, touched, &parties, approval);
     ctx.waiters.wake(&touched.targets);
     crate::push::dispatch(ctx, st, &touched.targets);
 }

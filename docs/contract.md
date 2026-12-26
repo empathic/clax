@@ -1750,14 +1750,17 @@ keeps each linked artifact's comment threads in step with its public
 copy's, both ways, acting only with the remote's agent token over the
 routes above and below: one task per remote with a link registers a session
 there (the `clax` harness), watches the public artifacts and long-polls
-`GET /api/sessions/<sid>/feedback?tier=wait` for liveness (and each open
-question copy's `GET /api/sessions/<sid>/questions/<qid>?wait=`). Each
-thread the poll hands over, and each local write on a linked artifact,
-starts a cycle reading that artifact's threads changed since the link's
-cursor (`since`, below); a poll that times out reads none. 60 s after it
-last read every link's threads whole it does so again, whatever woke it
-meanwhile: what wakes nothing (a comment sent to no agent, a reopening, an
-approval) arrives then.
+`GET /api/sessions/<sid>/feedback?tier=wait&mirror=true` for liveness (and
+each open question copy's `GET
+/api/sessions/<sid>/questions/<qid>?wait=`). Each thread the poll hands
+over, and each local write on a linked artifact, starts a cycle reading
+that artifact's threads changed since the link's cursor (`since`, below);
+each artifact the poll names in `changed` (a comment sent to no agent, a
+resolve, a reopening, an approval: "Changed threads" under comment
+delivery) one reading that artifact's threads whole. A poll that times out
+reads none. 60 s after it last read every link's threads whole it does so
+again, whatever woke it meanwhile: a change on a remote that answers no
+`changed`, or one whose answer was lost, arrives then.
 
 - Each watch names the local agent the sync relays for on that artifact:
   the owner's agent live on the local artifact (its owner session or a
@@ -5766,6 +5769,29 @@ comment blocks a stop at most once.
 the session on those threads), `comment_ids` (only the rows for those
 comments), or both, each at most 500 IDs (400 `invalid_json` beyond); a
 client with more sends them over several requests.
+
+**Changed threads.** `mirror=true` on `GET
+/api/sessions/<sid>/feedback?tier=wait` says that the session keeps a copy
+of the threads of the artifacts it watches (another Clax's sync, "Linked
+threads"). The poll then also answers as soon as a thread of one of those
+artifacts changes, sent to an agent or not (made, replied to, sent,
+resolved, reopened, deleted, or let through or withheld by an approval of
+the session's person), with
+
+```json
+{"feedback": [], "answers": [], "text": null, "waited_s": 3,
+ "changed": ["7q3k9mzx2b4t"]}
+```
+
+`changed` holds the artifacts' IDs and nothing of what changed, who
+changed it or how often; the client reads the threads itself. It is absent
+when there is none, and holds only artifacts the session watches and whose
+threads its credentials read. A change between two polls answers the next
+one at once; the daemon keeps that in memory, so a client reads every
+thread from time to time all the same. A poll without `mirror=true`, or of
+another tier, is never woken by such a change and never carries `changed`:
+a comment sent to no agent is not told to one. An older Clax ignores the
+parameter.
 
 Feedback polls also tell the daemon where the person is, and tell the agent
 where to ask them (`where_to_ask`, under "Agent questions"):

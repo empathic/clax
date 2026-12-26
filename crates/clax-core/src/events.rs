@@ -78,10 +78,25 @@ pub enum Event {
         #[serde(skip)]
         of: Vec<AccessOf>,
     },
+    /// What person `approver`'s agents may read of others' comments changed:
+    /// an approval was made or revoked, on artifact `artifact_id` or one of
+    /// its threads (`Some`), or everywhere (`None`). It names no author.
+    /// No stream carries it: people's own reading is unchanged.
+    AgentReading {
+        artifact_id: Option<String>,
+        /// The person whose agents they are (`None`: the owner); never
+        /// serialized.
+        #[serde(skip)]
+        approver: Option<String>,
+    },
     /// A thread was created or changed; `thread` is its full view (upsert).
     Thread {
         artifact_id: String,
         thread: serde_json::Value,
+        /// It is a report queue's, which only its queue's routes read:
+        /// the artifact's threads do not list it. Never serialized.
+        #[serde(skip)]
+        report: bool,
     },
     Comment {
         artifact_id: String,
@@ -353,7 +368,9 @@ impl Event {
             // A change to the list itself belongs to no artifact.
             Event::Tags { artifact_id, .. } => artifact_id.as_deref().unwrap_or(""),
             // A change at every artifact belongs to none.
-            Event::Access { artifact_id, .. } => artifact_id.as_deref().unwrap_or(""),
+            Event::Access { artifact_id, .. } | Event::AgentReading { artifact_id, .. } => {
+                artifact_id.as_deref().unwrap_or("")
+            }
         }
     }
 
@@ -366,6 +383,7 @@ impl Event {
             Event::SiteAccess { .. } => "site_access",
             Event::SiteRows { .. } => "site_rows",
             Event::Access { .. } => "access",
+            Event::AgentReading { .. } => "agent_reading",
             Event::Thread { .. } => "thread",
             Event::Comment { .. } => "comment",
             Event::ThreadResolved { .. } => "thread_resolved",
@@ -400,7 +418,10 @@ pub const EVENT_BUS_CAPACITY: usize = 256;
 
 /// A function every published event is handed to, synchronously, before the
 /// broadcast (see [`EventBus::set_tap`]).
-pub type Tap = Box<dyn Fn(&Event) + Send + Sync>;
+pub type Tap = Arc<dyn Fn(&Event) + Send + Sync>;
+
+/// A bus's taps by name, in the order they were set.
+type Taps = Vec<(&'static str, Tap)>;
 
 /// An event with its place on the bus: `id` grows by one per event published
 /// on this bus, starting at 1.
@@ -438,7 +459,7 @@ pub struct EventBus {
     tx: broadcast::Sender<Stamped>,
     ring: Arc<Mutex<Ring>>,
     epoch: Arc<str>,
-    tap: Arc<std::sync::OnceLock<Tap>>,
+    taps: Arc<std::sync::RwLock<Arc<Taps>>>,
 }
 
 impl EventBus {
@@ -450,7 +471,7 @@ impl EventBus {
                 recent: VecDeque::with_capacity(EVENT_BUS_CAPACITY),
             })),
             epoch: format!("{:016x}", rand::random::<u64>()).into(),
-            tap: Default::default(),
+            taps: Default::default(),
         }
     }
 
@@ -465,7 +486,9 @@ impl EventBus {
     }
 
     pub fn publish(&self, event: Event) {
-        if let Some(tap) = self.tap.get() {
+        // Held by its own count, so a tap may publish or set another.
+        let taps = self.taps.read().unwrap_or_else(|e| e.into_inner()).clone();
+        for (_, tap) in taps.iter() {
             tap(&event);
         }
         let mut ring = self.ring();
@@ -529,10 +552,16 @@ impl EventBus {
 
     /// Hands every event published from now on, on this bus and its clones,
     /// to `tap` on the publishing thread, before it is numbered and
-    /// broadcast. The tap must not block. A bus has at most one tap: returns
-    /// `false`, leaving the first in place, when one is already set.
-    pub fn set_tap(&self, tap: Tap) -> bool {
-        self.tap.set(tap).is_ok()
+    /// broadcast, after the taps set before it. The tap must not block. A
+    /// bus has at most one tap of each `name`: returns `false`, leaving the
+    /// first in place, when one is already set.
+    pub fn set_tap(&self, name: &'static str, tap: Tap) -> bool {
+        let mut taps = self.taps.write().unwrap_or_else(|e| e.into_inner());
+        if taps.iter().any(|(n, _)| *n == name) {
+            return false;
+        }
+        Arc::make_mut(&mut taps).push((name, tap));
+        true
     }
 }
 
@@ -570,18 +599,27 @@ mod tests {
     }
 
     #[test]
-    fn the_tap_sees_each_event_before_subscribers_and_is_set_once() {
+    fn each_tap_sees_each_event_before_subscribers_and_is_set_once() {
         let bus = EventBus::new();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let s2 = seen.clone();
-        assert!(bus.clone().set_tap(Box::new(move |e| {
-            s2.lock().unwrap().push(e.artifact_id().to_string())
-        })));
-        assert!(!bus.set_tap(Box::new(|_| {})));
+        let tap = |name: &'static str| -> Tap {
+            let seen = seen.clone();
+            Arc::new(move |e: &Event| {
+                seen.lock()
+                    .unwrap()
+                    .push((name, e.artifact_id().to_string()))
+            })
+        };
+        assert!(bus.clone().set_tap("one", tap("one")));
+        assert!(!bus.set_tap("one", tap("again")));
+        assert!(bus.set_tap("two", tap("two")));
         bus.publish(Event::ArtifactDeleted {
             artifact_id: "a".into(),
         });
-        assert_eq!(*seen.lock().unwrap(), vec!["a".to_string()]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("one", "a".to_string()), ("two", "a".to_string())]
+        );
     }
 
     #[test]
@@ -601,6 +639,7 @@ mod tests {
             Event::Thread {
                 artifact_id: "a".into(),
                 thread: serde_json::json!({}),
+                report: false,
             },
             Event::Comment {
                 artifact_id: "a".into(),
@@ -682,6 +721,10 @@ mod tests {
             },
             Event::ArtifactMeta {
                 artifact_id: "a".into(),
+            },
+            Event::AgentReading {
+                artifact_id: None,
+                approver: None,
             },
         ] {
             assert_eq!(serde_json::to_value(&ev).unwrap()["type"], ev.name());

@@ -807,6 +807,10 @@ impl TestServer {
         f(&mut state);
         state.audit_wake.install(&state.store);
         state.stream.listen(&state.events);
+        state
+            .feedback_waiters
+            .subscribers
+            .listen(&state.events, &state.store);
         clax_http::seats::install(&state);
         let seats = state.seats.clone();
         let live_layers = state.live_layers.clone();

@@ -1069,8 +1069,19 @@ impl ReadRights {
     /// created); on a hosted daemon, one another person made only when its
     /// share with the caller's person reads it too.
     pub fn allows(&self, a: &clax_core::model::Artifact) -> bool {
+        self.reads(RightType::Artifacts, a)
+    }
+
+    /// Whether the caller may read artifact `a`'s threads: `a` itself
+    /// ([`ReadRights::allows`]), and its comments by the same rule.
+    pub fn reads_threads(&self, a: &clax_core::model::Artifact) -> bool {
+        self.allows(a) && self.reads(RightType::Comments, a)
+    }
+
+    /// Whether the caller's rights `read` things of `kind` at `a`.
+    fn reads(&self, kind: RightType, a: &clax_core::model::Artifact) -> bool {
         let read = |r: &clax_core::rights::Rights, own: &dyn Fn(&str) -> bool| {
-            r.allows(RightType::Artifacts, "read", Some(&a.id), own)
+            r.allows(kind, "read", Some(&a.id), own)
         };
         match &self.rights {
             None => true,

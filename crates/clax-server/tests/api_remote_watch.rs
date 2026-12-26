@@ -4,6 +4,7 @@
 //! sent to a local agent reaches it as a local one does; each watching
 //! local session is an agent of its own there.
 
+use clax_core::Tier;
 use clax_core::working::ManualClock;
 use clax_server::linked::{BACKSTOP, Linked, MIRROR_SWEEP, Reads};
 use clax_testkit::remotes::{PAGE, Public, connect, enc, json_of, local_req, post};
@@ -176,6 +177,13 @@ impl There {
             .into_iter()
             .filter_map(|s| s.name)
             .collect()
+    }
+
+    /// The live session there named `name`: its ID.
+    fn session_there(&self, name: &str) -> String {
+        let live = self.public.ts.store.list_sessions(true).unwrap();
+        let named = |s: &clax_core::model::Session| s.name.as_deref() == Some(name);
+        live.into_iter().find(named).unwrap().id
     }
 
     /// Returns once the agent named `name` has its session there.
@@ -805,4 +813,96 @@ async fn a_re_send_there_to_another_agent_moves_the_thread_here() {
     assert_eq!(fb["feedback"][0]["body"], "And one more", "{fb}");
     t.settled().await;
     assert_eq!(t.wait_for_feedback(&alpha, 0).await["feedback"], json!([]));
+}
+
+/// A comment on a followed artifact there that is sent to no agent is in
+/// the mirror at once, the backstop not fired, and is handed to no agent
+/// here. Once this Clax's person may no longer read the artifact, its
+/// sessions there are told nothing more of it.
+#[tokio::test]
+async fn a_comment_there_sent_to_no_agent_reaches_the_mirror_alone() {
+    let t = There::new().await;
+    let sid = t.agent("fixer").await;
+    t.watch(&sid).await;
+    t.agent_there("fixer").await;
+    // Told from its first poll on.
+    let there = &t.public.ts;
+    let follower = t.session_there("fixer");
+    until("the agent's session there polls", || async {
+        let polls = there.state.feedback_waiters.parked(&follower, Tier::Wait);
+        (polls == 1).then_some(())
+    })
+    .await;
+    t.settled().await;
+    let backstops = t.sleeper.begun(BACKSTOP);
+    t.thread_there("Between people").await;
+    let mirror = t.mirror().unwrap();
+    let here = || async {
+        let id = clax_core::ArtifactId::parse(&mirror).unwrap();
+        t.local.store.list_threads(&id, true, None, 10).unwrap().0
+    };
+    let ts = until("the comment comes down", || async {
+        Some(here().await).filter(|ts| ts.len() == 1)
+    })
+    .await;
+    assert!(!ts[0].sent_to_agent);
+    assert_eq!(t.sleeper.begun(BACKSTOP), backstops, "no backstop passed");
+    let fb = t.wait_for_feedback(&sid, 0).await;
+    assert_eq!(fb["feedback"], json!([]), "{fb}");
+}
+
+/// A notice asks for the right to read the artifact's threads: Sam's
+/// session there that mirrors is told of a change while the artifact is
+/// shared with him, and of nothing once it is not.
+#[tokio::test]
+async fn a_mirroring_session_is_told_of_what_its_person_may_read_alone() {
+    let t = There::new().await;
+    let there = &t.public.ts;
+    let token = t.local.store.remote_token(&t.rid).unwrap().unwrap();
+    let as_sam = |method: Method, path: String, session: Option<(String, String)>| {
+        let mut req = there
+            .client
+            .request(method, format!("{}{path}", there.base))
+            .header(HOST, format!("localhost:{}", there.addr.port()))
+            .bearer_auth(token.expose())
+            .json(&json!({"harness": "claude", "harness_session_id": "sam", "cwd": "/w"}));
+        if let Some((sid, secret)) = session {
+            req = req
+                .header("x-clax-session", sid)
+                .header("x-clax-session-secret", secret)
+                .json(&json!({}));
+        }
+        async move { json_of(req.send().await.unwrap()).await }
+    };
+    let (s, v) = as_sam(Method::POST, "/api/sessions".into(), None).await;
+    assert!((200..300).contains(&s), "{v}");
+    let sid = v["session"]["id"].as_str().unwrap().to_string();
+    let secret = v["session_secret"].as_str().unwrap().to_string();
+    let session = || Some((sid.clone(), secret.clone()));
+    let watch = format!("/api/sessions/{sid}/watches/{}", t.raid);
+    let (s, v) = as_sam(Method::PUT, watch, session()).await;
+    assert_eq!(s, 200, "{v}");
+    let changed = || async {
+        let path = format!("/api/sessions/{sid}/feedback?tier=wait&wait=0&mirror=true");
+        let (s, v) = as_sam(Method::GET, path, session()).await;
+        assert_eq!(s, 200, "{v}");
+        v["changed"].clone()
+    };
+    assert_eq!(changed().await, Value::Null, "told from its first poll on");
+    t.thread_there("Between people").await;
+    assert_eq!(changed().await, json!([t.raid]));
+    let id = clax_core::ArtifactId::parse(&t.raid).unwrap();
+    let share = there.store.artifact_shares(&t.raid).unwrap()[0].id.clone();
+    let daemon = clax_core::audit::AuditCtx::DAEMON;
+    there
+        .store
+        .unshare_artifact(&daemon, &t.raid, &share)
+        .unwrap();
+    let (threads, _) = there.store.list_threads(&id, true, None, 1).unwrap();
+    there.state.events.publish(clax_core::Event::Thread {
+        artifact_id: t.raid.clone(),
+        thread: json!(threads[0]),
+        report: false,
+    });
+    assert_eq!(changed().await, Value::Null);
 }

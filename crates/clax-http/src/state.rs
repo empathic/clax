@@ -775,13 +775,16 @@ impl AppState {
     }
 
     /// Starts what turns the store's changes and the event bus into the
-    /// streams' events: the stream hub's listener, the live seats' link to
-    /// it, and the inbox, approvals, pushes and git remotes listeners. The
-    /// daemon's `clax_server::start_listeners` adds the people routes' and
+    /// streams' events: the stream hub's listener, the feedback polls'
+    /// subscriptions, the live seats' link to the hub, and the inbox,
+    /// approvals, pushes and git remotes listeners. The daemon's `clax_server::start_listeners` adds the people routes' and
     /// the linked threads' sync. Returns the handles of the tasks they
     /// spawn, which run until aborted.
     pub fn start_listeners(&self) -> Vec<clax_rt::JoinHandle<()>> {
         self.stream.listen(&self.events);
+        self.feedback_waiters
+            .subscribers
+            .listen(&self.events, &self.store);
         {
             let store = self.store.clone();
             self.stream.check_reads(move |reader, source| {
