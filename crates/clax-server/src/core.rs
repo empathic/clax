@@ -683,7 +683,7 @@ fn background_tasks(state: &AppState, reap_interval: Duration) -> Vec<tokio::tas
                     tracing::info!(count = r.ended.len(), "ended idle sessions");
                     // A followed remote artifact's session there ends with
                     // its local session.
-                    reap_state.linked.kick(None);
+                    reap_state.linked.kick(None, crate::linked::Reads::Nothing);
                 }
                 Err(e) => tracing::warn!(error = %e, "session reaper failed"),
             }

@@ -1751,10 +1751,13 @@ copy's, both ways, acting only with the remote's agent token over the
 routes above and below: one task per remote with a link registers a session
 there (the `clax` harness), watches the public artifacts and long-polls
 `GET /api/sessions/<sid>/feedback?tier=wait` for liveness (and each open
-question copy's `GET /api/sessions/<sid>/questions/<qid>?wait=`); each
-answer, and each local write on a linked artifact, starts a cycle reading
-the threads changed since the link's cursor (`since`, below), and every
-60 s it reads them all.
+question copy's `GET /api/sessions/<sid>/questions/<qid>?wait=`). Each
+thread the poll hands over, and each local write on a linked artifact,
+starts a cycle reading that artifact's threads changed since the link's
+cursor (`since`, below); a poll that times out reads none. 60 s after it
+last read every link's threads whole it does so again, whatever woke it
+meanwhile: what wakes nothing (a comment sent to no agent, a reopening, an
+approval) arrives then.
 
 - Each watch names the local agent the sync relays for on that artifact:
   the owner's agent live on the local artifact (its owner session or a

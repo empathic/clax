@@ -170,7 +170,8 @@ pub async fn pull(
         artifacts: vec![a.id.clone()],
     });
     s.linked.links_changed();
-    s.linked.kick(Some(&remote.id));
+    s.linked
+        .kick(Some(&remote.id), crate::linked::Reads::Artifact(&a.id));
     Ok((a, v, w))
 }
 

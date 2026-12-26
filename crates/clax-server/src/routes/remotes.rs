@@ -575,7 +575,7 @@ pub async fn patch_link(
     let rid = r.id.clone();
     s.store_call(move |st| st.set_link_download_only(id.as_str(), &rid, on))
         .await?;
-    s.linked.kick(Some(&r.id));
+    s.linked.kick(Some(&r.id), crate::linked::Reads::Nothing);
     Ok(Json(json!({"download_only": on})))
 }
 

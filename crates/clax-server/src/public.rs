@@ -1900,7 +1900,8 @@ async fn push_once(
     // The link's threads follow: a new link starts its sync, and a thread
     // held for a version pushed now goes up.
     s.linked.links_changed();
-    s.linked.kick(Some(&rid));
+    s.linked
+        .kick(Some(&rid), crate::linked::Reads::Artifact(aid.as_str()));
     Ok(Pushed {
         link,
         versions: pushed,
@@ -1990,7 +1991,10 @@ async fn push_app(
     run.record(&tid, version, n, true).await?;
     let link = run.last.take().ok_or_else(ApiError::not_found)?;
     s.linked.links_changed();
-    s.linked.kick(Some(&run.remote.id));
+    s.linked.kick(
+        Some(&run.remote.id),
+        crate::linked::Reads::Artifact(aid.as_str()),
+    );
     Ok(Pushed {
         link,
         versions: vec![(version, n)],

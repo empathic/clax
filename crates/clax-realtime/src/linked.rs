@@ -5,7 +5,7 @@
 
 use crate::questions::Sleeper;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -20,9 +20,66 @@ pub struct SyncStatus {
     pub synced_at: Option<String>,
 }
 
+/// Which links' threads a wake-up ([`Linked::kick`]) asks a remote's task
+/// to read there, each since the link's cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads<'a> {
+    /// None: only something here changed (an agent's session, say).
+    Nothing,
+    /// The links of one artifact, by its ID here.
+    Artifact(&'a str),
+    /// Every link of the remote.
+    All,
+}
+
+/// The reads asked of a task and not begun yet, which its next cycle does.
+#[derive(Debug, Default)]
+pub struct Due {
+    pub all: bool,
+    pub artifacts: HashSet<String>,
+}
+
+impl Due {
+    pub fn add(&mut self, reads: Reads) {
+        match reads {
+            Reads::Nothing => {}
+            Reads::Artifact(id) => {
+                self.artifacts.insert(id.to_string());
+            }
+            Reads::All => self.all = true,
+        }
+    }
+
+    /// Whether artifact `id` is to be read.
+    pub fn names(&self, id: &str) -> bool {
+        self.all || self.artifacts.contains(id)
+    }
+}
+
+/// What wakes a remote's task, and how it stands: shared with it.
+#[derive(Default)]
+pub struct Signals {
+    pub kick: Notify,
+    pub retry: Notify,
+    pub due: Mutex<Due>,
+    /// Whether the task waits between cycles (for its feedback poll, a
+    /// kick or its backstop).
+    pub resting: AtomicBool,
+}
+
+impl Signals {
+    /// Asks for `reads` and wakes the task.
+    fn wake(&self, reads: Reads) {
+        self.due
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add(reads);
+        self.kick.notify_one();
+    }
+}
+
 pub struct Task {
-    pub kick: Arc<Notify>,
-    pub retry: Arc<Notify>,
+    pub signals: Arc<Signals>,
     pub handle: clax_rt::JoinHandle<()>,
 }
 
@@ -126,12 +183,21 @@ impl Linked {
             .contains_key(rid)
     }
 
-    /// Wakes remote `rid`'s task, or every task for `None`.
-    pub fn kick(&self, rid: Option<&str>) {
+    /// Whether remote `rid`'s task waits between cycles.
+    pub fn resting(&self, rid: &str) -> bool {
+        let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks
+            .get(rid)
+            .is_some_and(|t| t.signals.resting.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Wakes remote `rid`'s task, or every task for `None`: a cycle that
+    /// sends what waits here and reads there what `reads` names.
+    pub fn kick(&self, rid: Option<&str>, reads: Reads) {
         let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for (id, t) in tasks.iter() {
             if rid.is_none_or(|r| r == id) {
-                t.kick.notify_one();
+                t.signals.wake(reads);
             }
         }
     }
@@ -141,8 +207,8 @@ impl Linked {
     pub fn retry(&self, rid: &str) {
         let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(t) = tasks.get(rid) {
-            t.retry.notify_one();
-            t.kick.notify_one();
+            t.signals.retry.notify_one();
+            t.signals.wake(Reads::All);
         }
     }
 

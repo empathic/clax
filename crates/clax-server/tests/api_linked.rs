@@ -65,11 +65,13 @@ impl Pair {
         self.sleeper.fire(BACKSTOP);
     }
 
-    /// Returns once the sync waits out its backstop, however long its
-    /// cycle takes: a cycle reading answers of megabytes may.
+    /// Returns once the sync waits between cycles with its backstop
+    /// running, however long its cycle takes: a cycle reading answers of
+    /// megabytes may.
     async fn settled(&self) {
         until("the sync's cycle ends", || async {
-            (self.sleeper.waiting(BACKSTOP) == 1).then_some(())
+            (self.local.state.linked.resting(&self.remote) && self.sleeper.waiting(BACKSTOP) == 1)
+                .then_some(())
         })
         .await;
     }
@@ -829,7 +831,7 @@ async fn an_outage_queues_marks_rows_not_sent_at_the_cap_then_drains_in_order() 
         (!p.hosted_threads().await.is_empty()).then_some(())
     })
     .await;
-    p.sleeper.wait_for(BACKSTOP, 1).await;
+    p.settled().await;
     p.local.state.linked.set_offline(true);
     for b in ["one", "two"] {
         let (s, v) = p
@@ -1454,6 +1456,7 @@ async fn a_read_past_its_pages_goes_on_in_the_next_cycles() {
     // Pages of two threads, one page a cycle.
     p.local.state.linked.set_read_limits(2, 1);
     let first = p.hosted_thread("t 0", whole(), None).await;
+    p.backstop_settled().await;
     until("the first thread comes down", || async {
         (p.local_threads().await.len() == 1).then_some(())
     })
@@ -1478,6 +1481,7 @@ async fn a_read_whose_page_cursor_is_deleted_there_starts_over() {
     p.local.state.linked.set_read_limits(2, 1);
     p.local.state.linked.hold_resumed(true);
     let first = p.hosted_thread("t 0", whole(), None).await;
+    p.backstop_settled().await;
     until("the first thread comes down", || async {
         (p.local_threads().await.len() == 1).then_some(())
     })
@@ -2776,4 +2780,213 @@ async fn a_remote_signed_in_before_kinds_were_kept_is_asked_its_kind() {
         let r = local.store.find_remote(&rid).unwrap().unwrap();
         assert_eq!(r.client_kind.as_deref(), Some(kind), "app {app}");
     }
+}
+
+/// What the sync asks of a remote while nothing changes there.
+impl Pair {
+    /// The ID there of the sync's own session.
+    fn sync_session(&self) -> String {
+        self.public
+            .ts
+            .store
+            .list_sessions(true)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name.as_deref() == Some("clax-sync"))
+            .expect("the sync's session there")
+            .id
+    }
+
+    /// How many feedback long-polls the sync's session began there.
+    fn polls(&self) -> usize {
+        let path = format!("GET /api/sessions/{}/feedback?", self.sync_session());
+        let all = self.public.ts.requests.since(0);
+        all.iter().filter(|r| r.starts_with(&path)).count()
+    }
+
+    /// Returns once the sync, past its `n`th feedback long-poll there,
+    /// waits on one: the cycle before it ended.
+    async fn polling_past(&self, n: usize) {
+        let sid = self.sync_session();
+        let waiters = &self.public.ts.state.feedback_waiters;
+        until("the sync waits on its next feedback poll", || async {
+            (self.polls() > n && waiters.count(&sid) == 1).then_some(())
+        })
+        .await;
+    }
+
+    /// Lets the sync's feedback long-poll there time out with nothing;
+    /// returns once the cycle after it ended.
+    async fn poll_times_out(&self) {
+        self.polling_past(0).await;
+        let n = self.polls();
+        let waiters = &self.public.ts.state.feedback_waiters;
+        assert_eq!(waiters.expire(&self.sync_session()), 1);
+        self.polling_past(n).await;
+    }
+
+    /// Fires the backstop; returns once the cycle after it ended.
+    async fn backstop_passes(&self) {
+        self.backstop_settled().await;
+        self.settled().await;
+    }
+
+    /// Publishes another artifact here and pushes it: its ID here and
+    /// there.
+    async fn another_link(&self, title: &str) -> (String, String) {
+        let v = self.local.publish(title, &[("index.html", PAGE)]).await;
+        let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+        let (s, v) = post(
+            &self.local,
+            &format!("/api/artifacts/{aid}/push"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, 200, "{v}");
+        let raid = v["link"]["remote_artifact_id"].as_str().unwrap();
+        (aid, raid.to_string())
+    }
+
+    /// The thread lists asked for there after the first `n` requests, each
+    /// as the artifact's ID and whether it named a `since`.
+    fn reads_since(&self, n: usize) -> Vec<(String, bool)> {
+        self.public
+            .ts
+            .requests
+            .since(n)
+            .iter()
+            .filter_map(|r| {
+                let rest = r.strip_prefix("GET /api/artifacts/")?;
+                let (raid, q) = rest.split_once("/threads?")?;
+                Some((raid.to_string(), q.contains("&since=")))
+            })
+            .collect()
+    }
+
+    /// The cursor link `aid` keeps.
+    fn cursor(&self, aid: &str) -> Option<String> {
+        self.local
+            .store
+            .remote_link(aid, &self.remote)
+            .unwrap()
+            .unwrap()
+            .sync_cursor
+    }
+}
+
+/// An idle remote is asked for nothing but the feedback poll until the
+/// backstop, which reads each link once, whole.
+#[tokio::test]
+async fn an_idle_remotes_links_are_read_once_a_backstop_not_once_a_poll() {
+    let p = Pair::new().await;
+    p.hosted_thread("One thread", whole(), None).await;
+    let mut raids = vec![p.raid.clone()];
+    for title in ["Second", "Third"] {
+        raids.push(p.another_link(title).await.1);
+    }
+    raids.sort();
+    // Whatever the pushes woke is done: a poll and a backstop have passed.
+    p.poll_times_out().await;
+    p.backstop_passes().await;
+    let n = p.public.ts.requests.len();
+    let backstops = p.sleeper.begun(BACKSTOP);
+    for _ in 0..4 {
+        p.poll_times_out().await;
+    }
+    let idle = p.public.ts.requests.since(n);
+    assert_eq!(p.reads_since(n), [], "{idle:?}");
+    assert_eq!(idle.len(), 4, "the feedback polls alone: {idle:?}");
+    // The polls left the backstop running; it reads each link, whole.
+    assert_eq!(p.sleeper.begun(BACKSTOP), backstops, "one wait throughout");
+    p.backstop_passes().await;
+    let mut read = p.reads_since(n);
+    read.sort();
+    let whole_reads: Vec<(String, bool)> = raids.into_iter().map(|r| (r, false)).collect();
+    assert_eq!(read, whole_reads);
+}
+
+/// A thread sent to the agents there wakes the sync for its artifact alone.
+#[tokio::test]
+async fn a_send_there_reads_its_artifact_alone() {
+    let p = Pair::new().await;
+    p.another_link("Second").await;
+    p.poll_times_out().await;
+    p.backstop_passes().await;
+    let n = p.public.ts.requests.len();
+    p.hosted_thread("@agent look here", whole(), None).await;
+    until("the thread comes down", || async {
+        (p.local_threads().await.len() == 1).then_some(())
+    })
+    .await;
+    // The thread written here wakes the sync once more, for its artifact.
+    p.poll_times_out().await;
+    let read = p.reads_since(n);
+    assert!(!read.is_empty());
+    assert!(
+        read.iter().all(|r| *r == (p.raid.clone(), true)),
+        "{read:?}"
+    );
+}
+
+/// A wake-up for something here alone (an agent starting to watch) reads
+/// no thread there and leaves the feedback poll waiting: a poll dropped
+/// with its answer on the way would lose what the remote handed over.
+#[tokio::test]
+async fn a_wake_up_here_reads_nothing_there_and_keeps_the_feedback_poll() {
+    let p = Pair::new().await;
+    p.poll_times_out().await;
+    p.settled().await;
+    let (n, polls) = (p.public.ts.requests.len(), p.polls());
+    p.local_agent("fixer").await;
+    until("the watch there names the local agent", || async {
+        (p.relayed().await[0]["name"] == "fixer").then_some(())
+    })
+    .await;
+    p.settled().await;
+    assert_eq!(p.reads_since(n), []);
+    assert_eq!(p.polls(), polls);
+}
+
+/// What wakes nothing there (a comment not sent to an agent, a thread
+/// reopened) is here by the backstop, on a link whose cursor is past it.
+#[tokio::test]
+async fn a_change_there_that_wakes_nothing_arrives_by_the_backstop() {
+    let p = Pair::new().await;
+    let rt = p.hosted_thread("Not for an agent", whole(), None).await;
+    let rtid = rt["id"].as_str().unwrap();
+    p.backstop_passes().await;
+    assert_eq!(p.local_threads().await.len(), 1);
+    for (verb, status) in [("resolve", "resolved"), ("reopen", "open")] {
+        let (s, v) = p
+            .public
+            .browser(
+                reqwest::Method::POST,
+                &format!("/api/artifacts/{}/threads/{rtid}/{verb}", p.raid),
+                json!({}),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        p.poll_times_out().await;
+        p.backstop_passes().await;
+        assert_eq!(p.local_threads().await[0]["status"], status);
+    }
+}
+
+/// A link read to its end keeps a cursor though it has no threads, and its
+/// first thread moves it.
+#[tokio::test]
+async fn a_link_with_no_threads_gets_and_keeps_a_cursor() {
+    let p = Pair::new().await;
+    p.polling_past(0).await;
+    let first = p.cursor(&p.aid).expect("a cursor after the first read");
+    p.poll_times_out().await;
+    p.backstop_passes().await;
+    assert_eq!(p.cursor(&p.aid).as_ref(), Some(&first));
+    p.hosted_thread("@agent the first", whole(), None).await;
+    until("the thread comes down", || async {
+        (p.local_threads().await.len() == 1).then_some(())
+    })
+    .await;
+    p.poll_times_out().await;
+    assert!(p.cursor(&p.aid).unwrap() > first);
 }

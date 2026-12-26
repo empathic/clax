@@ -398,7 +398,10 @@ pub async fn link(
         })
         .await?;
     s.linked.links_changed();
-    s.linked.kick(Some(&remote.id));
+    s.linked.kick(
+        Some(&remote.id),
+        crate::linked::Reads::Artifact(&l.artifact_id),
+    );
     Ok((StatusCode::CREATED, Json(json!({"link": l}))).into_response())
 }
 
