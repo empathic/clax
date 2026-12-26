@@ -1782,7 +1782,11 @@ staging; merging it releases it. The only local step is cutting it.
      (`--unless-live`): only the checks and the smoke run.
    - **publish:** the tag `v<version>` on the merge commit and the GitHub
      release, from the candidate's files, as a draft (a published release
-     is immutable, so every asset is on it first).
+     is immutable, so every asset is on it first). Its text is the
+     release's changelog (`scripts/release-changelog.sh notes`): the notes
+     `docs/release-notes.md` gained since the release before, the
+     migrations, deploy configuration and workflows that changed, then
+     the commits by kind.
    - **recheck:** once the tag exists, CI's `version` job runs again on
      every release pull request open into `prod`, so one cut before this
      release was tagged or carried fails its required check before it is
@@ -1857,7 +1861,10 @@ pin, so the version files merge cleanly); runs `scripts/bump-version.sh`,
 (the version files agree); makes the signed commit "Release <version>";
 pushes the branch, then removes the worktree and the local branch it
 made; and opens its pull request into `prod` with `gh pr
-create`, with the release's checklist, printing its URL. It runs no build
+create`, with the release's checklist and its changelog since `prod`
+(`scripts/release-changelog.sh`; a change people will see gets its note in
+`docs/release-notes.md`, in the pull request that makes it), printing its
+URL. It runs no build
 and no tests: CI runs every gate on the pull request, including the check
 that it raises the version, that its head is a `release/X.Y.Z` branch
 of this repository, and that it holds the newest release before it, that

@@ -400,8 +400,10 @@ jobs:
     env:
       VERSION: ${{ needs.candidate.outputs.version }}
     steps:
+      # The whole history and the tags: the release's changelog is read
+      # from them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ github.sha }}", persist-credentials: false }
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: { name: release-dist, path: "${{ runner.temp }}/dist" }
       # A draft: a published release is immutable (the repository's
@@ -431,8 +433,14 @@ jobs:
             exit 0
           fi
           [ -z "$have" ] || { echo "::error::v$VERSION is released already, from tree $have, not this one ($tree)"; exit 1; }
+          # The release's text (scripts/release-changelog.sh): the notes
+          # and commits since the release before, the newest other vX.Y.Z
+          # tag the merge commit holds.
+          git fetch --quiet origin '+refs/tags/v*:refs/tags/v*'
+          previous="$(scripts/release-changelog.sh previous "$VERSION" HEAD)"
+          scripts/release-changelog.sh notes "$previous" HEAD > "$RUNNER_TEMP/release-notes.md"
           gh release create "v$VERSION" "$RUNNER_TEMP"/dist/* \
-            --draft --verify-tag --title "Clax $VERSION" --generate-notes
+            --draft --verify-tag --title "Clax $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
 
   # A release pull request cut before this release was tagged, or before
   # its carry reached main, passed CI's version job when that job ran; the
