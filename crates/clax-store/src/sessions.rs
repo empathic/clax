@@ -211,6 +211,16 @@ pub(super) fn session_end_record(at: &str, id: &str, reason: &str) -> AuditRecor
     rec
 }
 
+/// When the next live session goes idle ([`Store::sessions_next_idle`]).
+pub(crate) fn sessions_next_idle_sql() -> String {
+    format!(
+        "SELECT MIN(unixepoch(last_seen_at)
+                + CASE WHEN grant_id IS NULL THEN ?1 ELSE ?2 END + 1)
+           FROM sessions WHERE ended_at IS NULL AND id NOT IN ({OPEN_JOB_SESSIONS})
+            AND {HARNESS_AGENT}"
+    )
+}
+
 /// The sessions an open (not `cancelled` or `done`) job names, as a
 /// subquery: each session that published a version one of the job's
 /// steps recorded, the asker of each question the job asked that is not
@@ -1338,18 +1348,18 @@ impl Store {
     /// # Errors
     /// The store's.
     pub fn sessions_next_idle(&self, idle: Duration) -> Result<Option<DateTime<Utc>>> {
-        let due: Option<i64> = self.with_read(|c| {
-            Ok(c.query_row(
-                &format!(
-                    "SELECT MIN(unixepoch(last_seen_at)
-                            + CASE WHEN grant_id IS NULL THEN ?1 ELSE ?2 END + 1)
-                   FROM sessions WHERE ended_at IS NULL AND id NOT IN ({OPEN_JOB_SESSIONS})
-                    AND {HARNESS_AGENT}"
-                ),
-                params![idle.as_secs() as i64, Self::REMOTE_SESSION_IDLE_SECS as i64],
-                |r| r.get(0),
-            )?)
-        })?;
+        let idle = idle.as_secs() as i64;
+        let read = || {
+            let due = self.with_read(|c| {
+                Ok(c.query_row(
+                    &sessions_next_idle_sql(),
+                    params![idle, Self::REMOTE_SESSION_IDLE_SECS as i64],
+                    |r| r.get(0),
+                )?)
+            })?;
+            Ok((idle, due))
+        };
+        let (_, due) = self.due.get(&self.due.idle, |(of, _)| *of == idle, read)?;
         Ok(due.and_then(|s| DateTime::<Utc>::from_timestamp(s, 0)))
     }
 

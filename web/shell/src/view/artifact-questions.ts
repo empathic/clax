@@ -19,8 +19,10 @@ export const QUESTIONS_WAIT_MS = 3000;
  * `first` (else reading them first); `onCount` hears Inbox's unread count;
  * `decided` runs once, when the surfaces are mounted (or failed to load),
  * or `QUESTIONS_WAIT_MS` after this was called, whichever is first. The
+ * feeds' topics wait for `opened`, the view's own stream opening: the feeds
+ * hold the first read until then, and the page comes before both. The
  * result ends them, and ends a load still under way. */
-export function artifactQuestions(id: string, first: Promise<FirstInbox> | null, onCount: (n: number) => void, decided: () => void): () => void {
+export function artifactQuestions(id: string, first: Promise<FirstInbox> | null, onCount: (n: number) => void, decided: () => void, opened: Promise<void>): () => void {
   let ended = false;
   let stop: (() => void) | null = null;
   let told = false;
@@ -30,7 +32,10 @@ export function artifactQuestions(id: string, first: Promise<FirstInbox> | null,
     const f = first ? await first : null;
     if (f) m.seed(f.summary, f.open);
     else await m.firstRead();
-    if (!ended) stop = m.artifact(id, { keyboardTrail, guardedAction }, pageStream(), document, onCount);
+    if (ended) return;
+    const stream = pageStream();
+    stream.holdUntil(opened);
+    stop = m.artifact(id, { keyboardTrail, guardedAction }, stream, document, onCount);
   }, () => {}).finally(() => { cap(); decide(); });
   return () => {
     ended = true;

@@ -2306,9 +2306,10 @@ impl Store {
     pub fn grants_next_due(&self) -> Result<Option<DateTime<Utc>>> {
         // `unixepoch` drops the milliseconds; every rule compares strictly,
         // so one second more is never early.
-        let due: Option<i64> = self.with_read(|c| {
-            Ok(c.query_row(
-                "SELECT MIN(t) FROM (
+        let read = || {
+            self.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT MIN(t) FROM (
                    SELECT unixepoch(created_at) + ?1 + 1 AS t FROM grants
                     WHERE status = 'pending'
                    UNION ALL
@@ -2329,10 +2330,12 @@ impl Store {
                      JOIN viewers v ON v.id = i.viewer_id
                     WHERE i.used_at IS NULL AND i.revoked_at IS NULL
                       AND v.person = 1 AND v.owner = 0 AND v.person_revoked_at IS NULL)",
-                params![PENDING_TTL_SECS, GRANT_IDLE_SECS, UNISSUED_RETENTION_SECS],
-                |r| r.get(0),
-            )?)
-        })?;
+                    params![PENDING_TTL_SECS, GRANT_IDLE_SECS, UNISSUED_RETENTION_SECS],
+                    |r| r.get(0),
+                )?)
+            })
+        };
+        let due = self.due.get(&self.due.grants, |_| true, read)?;
         Ok(due.and_then(|s| DateTime::<Utc>::from_timestamp(s, 0)))
     }
 }

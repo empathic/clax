@@ -104,8 +104,13 @@ _fail() {
 _ran_probe() { grep -q 'zzBazelProbe\.test' "$log"; }
 
 # _unit: runs the unit tests; the status is Bazel's, the log is in $log.
+# Bazel prints none of a test's output once it passes
+# --experimental_ui_max_stdouterr_bytes (1 MiB by default), and the verbose
+# reporter's is that long, so the limit is lifted: the steps below read the
+# tests' file names from the log.
 _unit() {
-    "$bazel" test --lockfile_mode=error --test_output=all --test_arg=--reporter=verbose //web:unit >"$log" 2>&1
+    "$bazel" test --lockfile_mode=error --test_output=all --experimental_ui_max_stdouterr_bytes=-1 \
+        --test_arg=--reporter=verbose //web:unit >"$log" 2>&1
 }
 
 cat > "$module" <<'TS'

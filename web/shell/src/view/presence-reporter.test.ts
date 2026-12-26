@@ -231,6 +231,24 @@ describe("PresenceReporter visibility", () => {
     expect(lastState()).toBe("here");
   });
 
+  it("starts with its report, whose answer is the artifact's presence, and fetches it only where none goes through", async () => {
+    const people = [{ public_id: "u_1", display_name: "Mia" }];
+    const asked = () => fetchSpy.mock.calls.map(([u, i]) => `${i?.method ?? "GET"} ${u}`);
+    const PUT = "PUT /api/viewers/me/presence", GET = "GET /api/artifacts/a1/presence";
+    for (const [may, reports, want] of [[true, true, [PUT]], [true, false, [PUT, GET]], [false, true, [GET]]] as const) {
+      fetchSpy.mockClear();
+      fetchSpy.mockImplementation(async (_url, init) => new Response(JSON.stringify({ people, viewing: 1 }), { status: init?.method === "PUT" && !reports ? 500 : 200 }));
+      const take = vi.fn();
+      r = new PresenceReporter("a1", () => state, () => may, take);
+      r.start();
+      await vi.waitFor(() => expect(take).toHaveBeenCalledWith({ people, viewing: 1 }, 0));
+      expect(take).toHaveBeenCalledOnce();
+      expect(asked()).toEqual(want);
+      r.dispose();
+    }
+    fetchSpy.mockImplementation(async () => new Response("{}", { status: 500 }));
+  });
+
   it("reports away when the rule says hidden, whatever the document says", () => {
     visibility.hidden = () => true;
     r = new PresenceReporter("a1", () => state, () => true, () => {});

@@ -961,6 +961,7 @@ where
         ),
         ("clone", format!("/api/artifacts/{id}/git-token")),
         ("runs", format!("/api/bot/runs?artifact={id}")),
+        ("drafts", format!("/api/artifacts/{id}/drafts")),
     ] {
         let (status, body) = fetch(path).await;
         assert_eq!(d["status"][name], json!(status), "{name}: {d}");

@@ -1,8 +1,8 @@
 // This viewer's presence reports (spec §10, "Presence"), loaded after the
 // first paint: a report on start, on visibility changes, when the selection
 // or the composer's anchor changes, on the first input after an away period,
-// and every 30 s; away as the page is left; and the artifact's presence, fetched once and on each
-// stream (re)connect. Each report says whether the tab has focus and how
+// and every 30 s; away as the page is left; and the artifact's presence, which each report's
+// answer carries, fetched on each stream (re)connect, and on start where no report went through. Each report says whether the tab has focus and how
 // long ago the viewer last gave input in it (never a time, so the browser's
 // clock does not matter); the daemon keeps both for the viewer's own agents
 // and shows them to no one. While reports fail, the 30 s heartbeat backs
@@ -57,6 +57,8 @@ export class PresenceReporter {
     void putPresence(this.id, "away", null, this.tab, true, { focused: false, ...this.idle() });
   };
   private done = false;
+  /** The first report (`start`) has yet to go out. */
+  private first = false;
   /** Reports failed in a row, and until when the heartbeat waits for them. */
   private failures = 0;
   private quietUntil = 0;
@@ -89,6 +91,14 @@ export class PresenceReporter {
     if (p) this.failures = 0;
   }
 
+  /** The first report, whose answer is the artifact's presence; fetched
+   * where this viewer reports none, or the report failed. */
+  start(): void {
+    if (!this.may(this.state())) { this.fetch(); return; }
+    this.first = true;
+    this.report(true);
+  }
+
   fetch(): void {
     const t = this.ticket();
     void getPresence(this.id).then(p => { if (p && !this.done) this.take(p, t); });
@@ -117,7 +127,14 @@ export class PresenceReporter {
     this.timer = undefined;
     this.reported = { state, where, focused, at: wall() };
     const t = this.ticket();
-    void putPresence(this.id, state, where, this.tab, false, { focused, ...this.idle() }).then(p => { this.answered(p); if (p && !this.done) this.take(p, t); });
+    const first = this.first;
+    this.first = false;
+    void putPresence(this.id, state, where, this.tab, false, { focused, ...this.idle() }).then(p => {
+      this.answered(p);
+      if (this.done) return;
+      if (p) this.take(p, t);
+      else if (first) this.fetch();
+    });
   }
 
   /** Re-reads focus every second while the tab is visible and focus is in a

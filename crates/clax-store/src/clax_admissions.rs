@@ -522,13 +522,16 @@ impl Store {
     /// # Errors
     /// The database's.
     pub fn clax_erase_next_try(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
-        let first: Option<String> = self.with_read(|c| {
-            Ok(
-                c.query_row("SELECT MIN(next_try) FROM clax_erase_owed", [], |r| {
-                    r.get(0)
-                })?,
-            )
-        })?;
+        let read = || {
+            self.with_read(|c| {
+                Ok(
+                    c.query_row("SELECT MIN(next_try) FROM clax_erase_owed", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+        };
+        let first = self.due.get(&self.due.erases, |_| true, read)?;
         let now = self.now_utc();
         Ok(first.map(|t| {
             chrono::DateTime::parse_from_rfc3339(&t)

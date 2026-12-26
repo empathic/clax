@@ -26,18 +26,21 @@
   import type { ArtifactController } from "../view/artifact-controller";
   import { nav } from "../nav";
   import { type BotRun, type RunEvent, type RunSummary, getRun, listRuns } from "./api";
-  import { myBot, refresh } from "./me";
+  import { myBot, refresh, seedBot } from "./me";
   import { credits, ended, meter, meterWords } from "./model";
   import { botView } from "./send.svelte";
   import RunPanel from "./RunPanel.svelte";
   import UsageBanner from "./UsageBanner.svelte";
   import { setBotOpener, setUsage } from "../ui/more-menu.svelte";
   import { late } from "../ui/topbar-gate.svelte";
-  import { botKnown, runsKnown } from "../view/deciders.svelte";
+  import { blockRuns, botKnown, runsKnown } from "../view/deciders.svelte";
 
   let { ctl }: { ctl: ArtifactController } = $props();
-  // The bootstrap block's answer, so the meter shows with the bar.
+  // The bootstrap block's answer, so the meter shows with the bar, and
+  // `myBot` below asks nothing, also where this chunk came before the one
+  // the page seeds it through (`startDeciders`).
   const known = botKnown();
+  if (known !== undefined) seedBot(known);
   if (known && !botView.me) botView.me = known;
   // svelte-ignore state_referenced_locally
   const view = fromStore(ctl.state);
@@ -139,7 +142,9 @@
         viewer.prepend(bannerAt);
         banner = mount(UsageBanner, { target: bannerAt, props: { me, onDismiss: () => { dismiss(me); if (banner) void unmount(banner); banner = null; bannerAt?.remove(); } } });
       }
-      void load().then(list => {
+      // The runs the bootstrap block holds are this moment's: only a daemon
+      // that sent none is asked again.
+      void (blockRuns() ? Promise.resolve(runs) : load()).then(list => {
         if (!asked) return;
         const id = asked[1] ? decodeURIComponent(asked[1]) : (list.find(r => !ended(r)) ?? list[0])?.id;
         if (id) botView.open(id);

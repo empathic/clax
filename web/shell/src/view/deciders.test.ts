@@ -11,7 +11,7 @@ vi.mock("../q/api", () => ({ inboxSummary, listQuestions }));
 
 const ID = "7q3k9mzx2b4t";
 const block = {
-  status: { feedback: 200, bot: 200, hosted: 200, summary: 200, questions: 200, clone: 200, runs: 200 },
+  status: { feedback: 200, bot: 200, hosted: 200, summary: 200, questions: 200, clone: 200, runs: 200, drafts: 200 },
   feedback: { enabled: true, instance: "https://clax.example", queue: "q1", user: "u" },
   bot: { enabled: true },
   hosted: null,
@@ -19,6 +19,7 @@ const block = {
   questions: { questions: [], open: 0 },
   clone: { available: true, scopes: ["read"] },
   runs: { runs: [{ id: "r1" }] },
+  drafts: { drafts: [{ agent: "a_1", token: "d1" }] },
   inbox: true,
   owner: false,
 };
@@ -42,6 +43,9 @@ describe("what decides the artifact view's optional parts", () => {
     expect(d.cloneKnown()).toEqual(block.clone);
     expect(d.botKnown()).toEqual(block.bot);
     expect(d.runsKnown()).toEqual(block.runs.runs);
+    expect(d.blockRuns()).toBe(true);
+    expect(d.hostedKnown()).toBeNull();
+    expect(d.draftsKnown()).toEqual(block.drafts.drafts);
     expect(await d.firstInbox()).toEqual({ summary: block.summary, open: [] });
     await vi.waitFor(() => expect(seedBot).toHaveBeenCalledWith(block.bot));
     // None of the deciders' routes is asked, nor the token (the block says whose browser it is).
@@ -60,6 +64,9 @@ describe("what decides the artifact view's optional parts", () => {
     expect(d.cloneKnown()).toBeUndefined();
     expect(d.botKnown()).toBeUndefined();
     expect(d.runsKnown()).toBeUndefined();
+    expect(d.blockRuns()).toBe(false);
+    expect(d.hostedKnown()).toBeUndefined();
+    expect(d.draftsKnown()).toBeUndefined();
     await d.decideInbox(Promise.resolve(null));
     expect(d.decided.inbox).toBe(true);
     expect((await d.firstInbox())?.summary?.unread).toBe(3);
@@ -69,6 +76,15 @@ describe("what decides the artifact view's optional parts", () => {
     await d.barDecided();
     expect([d.runsKnown(), d.remotesKnown(), d.decided.feedback]).toEqual([[], null, false]);
     expect(f.mock.calls.map(c => String(c[0]))).toEqual(expect.arrayContaining(["/_app/feedback/config", `/api/artifacts/${ID}/git-token`, `/api/bot/runs?artifact=${ID}`]));
+  });
+
+  it("reads a refusal the block holds as none: no drafts for a browser refused them, no hosted sign-in on a local daemon, and asks where a route failed", async () => {
+    refuse();
+    const d = await import("./deciders.svelte");
+    d.startDeciders(ID, { ...block, status: { ...block.status, hosted: 404, drafts: 403 }, drafts: null } as never);
+    expect([d.hostedKnown(), d.draftsKnown()]).toEqual([null, []]);
+    d.startDeciders(ID, { ...block, status: { ...block.status, hosted: 401 } } as never);
+    expect(d.hostedKnown()).toBeUndefined();
   });
 
   it("a browser without an inbox has its questions decided at once", async () => {
