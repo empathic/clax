@@ -1,0 +1,17 @@
+[package]
+name = "access-model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A pure model of the access protocol of docs/superpowers/specs/2026-12-17-clax-access-passes-design.md, searched for schedules that break its invariants"
+
+# A workspace of its own, like the fleet driver's: the repository's
+# workspace, its lockfile and its Bazel build never see it, and no product
+# crate depends on it. It has no dependencies.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.test]
+opt-level = 3

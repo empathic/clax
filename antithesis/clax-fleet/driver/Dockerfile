@@ -34,8 +34,8 @@ RUN --mount=type=cache,id=clax-driver-registry,target=/usr/local/cargo/registry,
       --config 'profile.release.debug = true' \
       "$@"; \
     mkdir -p /out /symbols; \
-    cp target/x86_64-unknown-linux-gnu/release/driver /out/; \
-    cp /out/driver /symbols/; \
+    cp target/x86_64-unknown-linux-gnu/release/driver target/x86_64-unknown-linux-gnu/release/worker /out/; \
+    cp /out/driver /out/worker /symbols/; \
     if [ -z "$COVERAGE" ]; then \
       x86_64-linux-gnu-nm /symbols/driver | grep -q ' T antithesis_load_libvoidstar'; \
       x86_64-linux-gnu-readelf -S /symbols/driver | grep -q __sancov_guards; \
@@ -47,7 +47,7 @@ FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /out/driver /usr/local/bin/
+COPY --from=build /out/driver /out/worker /usr/local/bin/
 COPY --from=build /symbols /symbols
 COPY driver/first_start_workload driver/serial_driver_wait /opt/antithesis/test/v1/main/
 RUN chmod 755 /opt/antithesis/test/v1/main/*
