@@ -25,6 +25,7 @@ void main() {
     double at = 0.62,
     int threads = 2,
     bool change = false,
+    bool home = false,
     double textScale = 1,
     double gestureRight = 32,
   }) async {
@@ -47,6 +48,7 @@ void main() {
                     threads: threads,
                     onComment: () => log.add('comment'),
                     onThreads: () => log.add('threads'),
+                    onHome: home ? () => log.add('home') : null,
                     change: change
                         ? (
                             label: 'Change in progress',
@@ -220,5 +222,25 @@ void main() {
       ),
     );
     handle.dispose();
+  });
+
+  testWidgets('onHome shows Home in the menu and calls back; omitted when null', (
+    tester,
+  ) async {
+    await pump(tester, home: false);
+    await tester.tap(_tab);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home')), findsNothing);
+    expect(find.text('Home'), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    await pump(tester, home: true);
+    await tester.tap(_tab);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home')));
+    await tester.pumpAndSettle();
+    expect(log, ['home']);
   });
 }

@@ -4,9 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../agent/failure.dart';
+import '../agent/plan.dart' show Plan;
+import '../agent/worker.dart' show BuildState;
 import '../clax/api.dart';
 import '../platform/voice.dart';
 import 'approval_sheet.dart';
+import 'build_plan.dart'
+    show BuildLink, buildGoing, buildHeadline, planCount, showBuildSheet;
 import 'developer.dart';
 import 'kit/kit.dart';
 import 'layout.dart';
@@ -268,7 +272,17 @@ class ThreadDetail extends StatefulWidget {
     this.heldReply,
     this.heldNote,
     this.publishAndReply,
+    this.build,
+    this.onViewPlan,
   });
+
+  /// Live plans and build controls for this app; when the app has a plan,
+  /// the page offers a Plan action in the bar and a plan banner above the
+  /// comments.
+  final BuildLink? build;
+
+  /// Opens the app's plan; defaults to [showBuildSheet] using [build].
+  final VoidCallback? onViewPlan;
 
   /// The version Claude's reply on this thread waits for (the reply is
   /// held until that version of a linked app is public), read with the
@@ -407,6 +421,12 @@ class _ThreadDetailState extends State<ThreadDetail> {
   var _publishing = false;
   String? _publishError;
 
+  // Build plan.
+  Plan? _plan;
+  BuildState? _buildState;
+  StreamSubscription<Plan?>? _planSub;
+  StreamSubscription<BuildState>? _buildSub;
+
   // Landing.
   final _scroll = ScrollController();
   var _landed = false;
@@ -438,9 +458,60 @@ class _ThreadDetailState extends State<ThreadDetail> {
     super.initState();
     _reply.addListener(() => setState(() {}));
     _focus.addListener(_onFocus);
+    _watchBuild();
     unawaited(_follow());
     unawaited(_readOwner());
     if (widget.appTitle == null) unawaited(_readAppTitle());
+  }
+
+  @override
+  void didUpdateWidget(ThreadDetail old) {
+    super.didUpdateWidget(old);
+    if (old.aid != widget.aid || old.build != widget.build) {
+      _unwatchBuild();
+      _plan = null;
+      _buildState = null;
+      _watchBuild();
+    }
+  }
+
+  void _watchBuild() {
+    final b = widget.build;
+    if (b == null) return;
+    final aid = widget.aid;
+    _buildState = b.control.buildOf(aid);
+    _planSub = b.plans.watch(aid).listen((p) {
+      if (mounted) setState(() => _plan = p);
+    });
+    _buildSub = b.control.builds.where((s) => s.appId == aid).listen((s) {
+      if (mounted) setState(() => _buildState = s);
+    });
+  }
+
+  void _unwatchBuild() {
+    unawaited(_planSub?.cancel());
+    unawaited(_buildSub?.cancel());
+    _planSub = null;
+    _buildSub = null;
+  }
+
+  void _openPlan() {
+    if (widget.onViewPlan case final open?) {
+      open();
+      return;
+    }
+    final b = widget.build;
+    if (b == null) return;
+    unawaited(
+      showBuildSheet(
+        context,
+        b,
+        widget.aid,
+        side:
+            ClaxFamily.of(context) == ClaxFamily.material &&
+            ClaxWidth.of(context) >= ClaxWidth.medium,
+      ),
+    );
   }
 
   /// Subscribes the app's topic, then reads the thread, then reads it
@@ -480,6 +551,7 @@ class _ThreadDetailState extends State<ThreadDetail> {
 
   @override
   void dispose() {
+    _unwatchBuild();
     unawaited(_events?.cancel());
     if (widget.stream == null) unawaited(_stream?.close());
     if (_listen != null) {
@@ -914,6 +986,19 @@ class _ThreadDetailState extends State<ThreadDetail> {
       subtitle: t == null ? null : threadSubtitle(label!, t.versionN),
       leading: widget.leading,
       actions: [
+        if (_plan != null || widget.onViewPlan != null)
+          widget.onOpenApp != null && ClaxWidth.of(context) < ClaxWidth.medium
+              ? IconButton(
+                  key: const ValueKey('thread-view-plan'),
+                  tooltip: 'View plan',
+                  onPressed: _openPlan,
+                  icon: const Icon(Icons.checklist_rounded),
+                )
+              : TextButton(
+                  key: const ValueKey('thread-view-plan'),
+                  onPressed: _openPlan,
+                  child: const Text('Plan'),
+                ),
         if (widget.onOpenApp case final open?)
           TextButton(
             key: const ValueKey('thread-open-app'),
@@ -1042,7 +1127,12 @@ class _ThreadDetailState extends State<ThreadDetail> {
                           ) ??
                           const SizedBox.shrink(),
                     )
-                  else ?_statusCard(context, t),
+                  else
+                    ?_statusCard(context, t),
+                  if (_planBanner(context, t) case final banner?) ...[
+                    const SizedBox(height: 10),
+                    banner,
+                  ],
                   if (_clip != null) ...[
                     const SizedBox(height: 12),
                     _clipView(context, _clip!),
@@ -1294,6 +1384,74 @@ class _ThreadDetailState extends State<ThreadDetail> {
               const SizedBox(height: 10),
               Align(alignment: Alignment.centerRight, child: action),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget? _planBanner(BuildContext context, ThreadView t) {
+    final plan = _plan;
+    if (plan == null) return null;
+    final relevant =
+        t.comments.any(isPlannedStopReply) ||
+        buildGoing(_buildState) ||
+        plan.todo.isNotEmpty;
+    if (!relevant) return null;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final count = planCount(plan);
+    final title = count.total == 0
+        ? 'Plan'
+        : 'Plan · ${count.done} of ${count.total} done';
+    return Material(
+      key: const ValueKey('thread-plan-banner'),
+      color: scheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    Icons.checklist_rounded,
+                    size: 20,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: theme.textTheme.titleSmall),
+                      const SizedBox(height: 2),
+                      Text(
+                        buildHeadline(plan, _buildState),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: ClaxButton(
+                key: const ValueKey('thread-view-plan-banner'),
+                kind: ClaxButtonKind.tonal,
+                label: 'View plan',
+                onPressed: _openPlan,
+              ),
+            ),
           ],
         ),
       ),
