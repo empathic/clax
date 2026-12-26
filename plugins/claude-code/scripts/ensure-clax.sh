@@ -84,17 +84,17 @@
 set -uo pipefail
 
 # This plugin's Clax version.
-CLAX_VERSION="0.14.0"
+CLAX_VERSION="0.15.0"
 # The Clax release the plugins run when neither CLAX_BIN nor the `bin`
 # setting names a binary, and the sha256 of its archive for each target.
 # scripts/pin-release.sh writes them, from the release's SHA256SUMS, into
 # every copy of this script. They are embedded rather than fetched so that a
 # tampered release is caught at download time. Empty: no release is pinned.
-PINNED_VERSION="0.14.0"
-SHA256_AARCH64_APPLE_DARWIN="fc53d4d5e95b2bf0999082a9c16c2550a58fac56fe46cacfe4fe47622377969c"
-SHA256_X86_64_APPLE_DARWIN="19ded918c5b7289e685d84f66272bce51ceb534724e9819328c1836c1cf89525"
-SHA256_X86_64_UNKNOWN_LINUX_MUSL="994146d07c0fad016966171bf3f0a7b756cb889d9d90ec65d2a9fc83e5f907d1"
-SHA256_AARCH64_UNKNOWN_LINUX_MUSL="b545df56fbdd05265aeb7fba34e2bbde194f6cc410a633003fb0a50c7fc3fe8a"
+PINNED_VERSION="0.15.0"
+SHA256_AARCH64_APPLE_DARWIN="3f2a72bdeae0b65434743e3f1c917ad53648d9b6e4e271ecbe5884f493d0af9a"
+SHA256_X86_64_APPLE_DARWIN="fddf3ee2c37f0d239b55ca59b18201ed8adff2d3e483b4b231208b15fa404e48"
+SHA256_X86_64_UNKNOWN_LINUX_MUSL="79936a7043b75f17534f176ee24436386a533e6482f264d8ac0d3051832f77db"
+SHA256_AARCH64_UNKNOWN_LINUX_MUSL="0339aca0f93d075d49fc847137b69273d54e1c15f6d87a8c1e457b4f2497b544"
 REPO="empathic/clax"
 # What the Claude Code copy's MCP server says when Grok Build runs it; the
 # same text as GROK_STANDDOWN in crates/clax-mcp/src/standdown.rs.
