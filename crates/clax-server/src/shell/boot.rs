@@ -428,8 +428,8 @@ pub async fn assemble(
     }))
 }
 
-/// The block's `deciders`: what decides the top bar's optional controls
-/// and the thread list's questions, each the JSON body its route answers
+/// The block's `deciders`: what decides the top bar's optional controls,
+/// the thread list's questions and the draft banner, each the JSON body its route answers
 /// this browser, asked as the gallery's block asks its own
 /// ([`super::gallery::ask_all`], through the daemon's whole router, as the
 /// page's own `fetch`, within the same budget), with `status.<field>` that
@@ -443,6 +443,7 @@ pub async fn assemble(
 ///   questions at the top of the thread list);
 /// - `clone`, `GET /api/artifacts/<id>/git-token` (Clone);
 /// - `runs`, `GET /api/bot/runs?artifact=<id>` (ClaxBot's runs button);
+/// - `drafts`, `GET /api/artifacts/<id>/drafts` (the agents' live drafts);
 ///
 /// and, as the gallery's block decides them, `inbox` (whether this browser
 /// has an inbox, [`super::gallery::inbox`]) and `owner`: `true` where
@@ -464,7 +465,8 @@ pub async fn deciders(
     }
     let clone = format!("/api/artifacts/{}/git-token", encode_component(id));
     let runs = format!("/api/bot/runs?artifact={}", encode_component(id));
-    let fields: [(&str, &str); 9] = [
+    let drafts = format!("/api/artifacts/{}/drafts", encode_component(id));
+    let fields: [(&str, &str); 10] = [
         ("feedback", "/_app/feedback/config"),
         ("bot", "/api/me/bot"),
         ("hosted", "/api/hosted/me"),
@@ -472,6 +474,7 @@ pub async fn deciders(
         ("questions", "/api/questions?status=open&limit=200"),
         ("clone", &clone),
         ("runs", &runs),
+        ("drafts", &drafts),
         ("viewer", "/api/viewers/me"),
         ("token", "/api/token"),
     ];

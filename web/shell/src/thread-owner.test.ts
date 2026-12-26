@@ -100,6 +100,27 @@ describe("a thread's owner and delivery state", () => {
     expect(m.root.querySelectorAll(".acard")).toHaveLength(1);
   });
 
+  it("asks for the approval requests again when the daemon says anything of the thread, and not when the page rewrites it", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => { calls.push(url); return new Response(JSON.stringify({ items: [], next_cursor: null, unread: 0 })); }));
+    const t = thread({ feedback_state: yours });
+    const { default: ThreadApproval } = await import("./ui/ThreadApproval.svelte");
+    const now = new Date();
+    const m = mount(ThreadApproval, { t, now });
+    await settle();
+    expect(calls).toHaveLength(1);
+    m.update({ t: { ...t }, now: new Date(now.getTime() + 1000) });
+    await settle();
+    expect(calls).toHaveLength(1);
+    // An event, or the list read again: the same words, said anew.
+    m.update({ t: { ...t, feedback_state: { ...yours } }, now });
+    await settle();
+    expect(calls).toHaveLength(2);
+    m.update({ t: { ...t, comments: [...t.comments] }, now });
+    await settle();
+    expect(calls).toHaveLength(3);
+  });
+
   it("gives the keyboard's focus to the thread's card head once the decided card goes", async () => {
     let open = true;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {

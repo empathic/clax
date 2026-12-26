@@ -31,6 +31,7 @@ async function started(seed: Seed = {}) {
       url.includes("/threads") ? { threads: seed.threads ?? [], next_cursor: null }
       : url.startsWith("/api/viewers") ? { viewer: { public_id: "u_1", display_name: null, created_at: "x" } }
       : url === "/api/token" ? { token: "tk" }
+      : url.endsWith("/site-code") ? { src: `${SITE}/_clax/session?code=c0` }
       : { ...loaded, artifact: { ...loaded.artifact, ...seed.artifact }, versions: seed.versions ?? loaded.versions, ...(seed.attention ? { attention: seed.attention } : {}) }));
   }));
   const { ArtifactController } = await import("./artifact-controller");
@@ -45,10 +46,20 @@ async function started(seed: Seed = {}) {
   return { ctl, frame: stage.querySelector("iframe")! };
 }
 
-/** The view's stream, once open. The frame loads first, as in a browser
- * (jsdom loads none), so the stream opens then rather than after
- * `STREAM_WAIT_MS`. */
+/** Runs the frame's site handshake up to the shell sending it to its page. */
+async function shakeHands(frame: HTMLIFrameElement) {
+  const { FrameHost } = await import("./frame-host");
+  const go = vi.spyOn(FrameHost.prototype, "go");
+  fromFrame(frame.contentWindow!, { type: "clax:site-state", state: "s0", next: "/_clax/v/2/" });
+  await vi.waitFor(() => expect(go).toHaveBeenCalled());
+  go.mockRestore();
+}
+
+/** The view's stream, once open. The frame's handshake runs and its page
+ * loads first, as in a browser (jsdom loads none), so the stream opens then
+ * rather than after `STREAM_WAIT_MS`. */
 async function streamOf(frame: HTMLIFrameElement) {
+  if (!greeted.has(frame.contentWindow!)) await shakeHands(frame);
   frame.dispatchEvent(new Event("load"));
   await vi.waitFor(() => expect(FakeES.last).toBeDefined());
   return FakeES.last!;
@@ -60,7 +71,9 @@ const SITE = `${location.protocol}//${ID}.localhost${location.port ? `:${locatio
 /** The frame's first address: the site's handshake for version 2's index. */
 const START = `${SITE}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F`;
 const fromFrame = (win: Window, data: unknown, origin = SITE) => dispatchTrusted(window, new MessageEvent("message", { data, origin, source: win }));
-const hello = (win: Window, version = 2) => fromFrame(win, { type: "clax:hello", artifact: ID, version, file: "index.html" });
+/** The frames' windows whose page greeted. */
+const greeted = new WeakSet<Window>();
+const hello = (win: Window, version = 2) => { greeted.add(win); fromFrame(win, { type: "clax:hello", artifact: ID, version, file: "index.html" }); };
 
 const seed: Seed = {
   threads: [thread("t1")],
@@ -620,24 +633,40 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
-  it("opens the stream STREAM_WAIT_MS after the start when the frame has not loaded by then", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { STREAM_WAIT_MS } = await import("./artifact-controller");
+  /** The shell's clock (`../clock`), which only the test moves: its caps run only then. */
+  const heldClock = () => { vi.useFakeTimers({ toFake: ["performance"] }); sessionStorage.setItem("clax.test-clock.hold", "1"); return (ms: number) => (globalThis as unknown as { claxTestClock: { advance(ms: number): void } }).claxTestClock.advance(ms); };
+
+  it("opens the stream STREAM_HANDSHAKE_WAIT_MS after the start while the frame's site handshake has not ended", async () => {
+    const advance = heldClock();
+    const { STREAM_HANDSHAKE_WAIT_MS, STREAM_WAIT_MS } = await import("./artifact-controller");
     const { ctl } = await started();
-    await vi.waitFor(() => expect(ctl.state.get().data).not.toBeNull());
+    advance(STREAM_WAIT_MS);
+    await settled();
     expect(FakeES.last).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(STREAM_WAIT_MS);
+    advance(STREAM_HANDSHAKE_WAIT_MS - STREAM_WAIT_MS);
     await vi.waitFor(() => expect(FakeES.last).toBeDefined());
     ctl.dispose();
   });
 
-  it("opens the stream once the frame has loaded, so it never competes with the page's first paint", async () => {
-    // The fallback, `STREAM_WAIT_MS` after the start, runs on fake time: only the frame's load opens the stream here.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  it("opens the stream STREAM_WAIT_MS after the start when the handshake is over and its page has not loaded by then", async () => {
+    const advance = heldClock();
     const { STREAM_WAIT_MS } = await import("./artifact-controller");
-    const { ctl } = await started();
-    await vi.waitFor(() => expect(ctl.state.get().data).not.toBeNull());
-    await vi.advanceTimersByTimeAsync(STREAM_WAIT_MS - 1);
+    const { ctl, frame } = await started();
+    await shakeHands(frame);
+    await settled();
+    expect(FakeES.last).toBeUndefined();
+    advance(STREAM_WAIT_MS);
+    await vi.waitFor(() => expect(FakeES.last).toBeDefined());
+    ctl.dispose();
+  });
+
+  it("opens the stream once the frame's page has loaded, not at its handshake's own document, so it never competes with the page", async () => {
+    heldClock();
+    const { ctl, frame } = await started();
+    ctl.frameLoaded();
+    await settled();
+    expect(FakeES.last).toBeUndefined();
+    await shakeHands(frame);
     expect(FakeES.last).toBeUndefined();
     ctl.frameLoaded();
     await vi.waitFor(() => expect(FakeES.last).toBeDefined());
@@ -1460,7 +1489,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       return went;
     }
 
-    it("asks a code for the state the frame's site posts, with the token, and sends the frame to it", async () => {
+    it("asks a code for the state the frame's site posts, as this browser's session, and sends the frame to it", async () => {
       const { ctl, frame } = await started();
       const calls = codes(sent);
       const went = await goes();
@@ -1477,25 +1506,13 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       expect(calls).toHaveLength(1);
       expect(calls[0][0]).toBe(`/api/artifacts/${ID}/site-code`);
       expect(calls[0][1]?.method).toBe("POST");
-      expect((calls[0][1]!.headers as Record<string, string>).authorization).toBe("Bearer tk");
+      expect((calls[0][1]!.headers as Record<string, string>).authorization).toBeUndefined();
       expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ next: "/_clax/v/2/", partitioned: true, state: "s1" });
-      // Past its start, the frame's states ask nothing more. A request would
-      // follow the token's answer, which has resolved: awaiting it here
-      // resumes after any such request is made.
+      // Past its start, the frame's states ask nothing more: a request would
+      // be made as the state is heard.
       fromFrame(win, { ...STATE, state: "s2" });
-      await (await import("../api")).getToken();
       expect(calls).toHaveLength(1);
       expect(ctl.state.get().openInTab).toBeNull();
-      ctl.dispose();
-    });
-
-    it("asks without a token when the shell has none", async () => {
-      const { ctl, frame } = await started({ tokenless: true });
-      const calls = codes(sent);
-      const went = await goes();
-      fromFrame(frame.contentWindow!, STATE);
-      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
-      expect((calls[0][1]!.headers as Record<string, string>).authorization).toBeUndefined();
       ctl.dispose();
     });
 

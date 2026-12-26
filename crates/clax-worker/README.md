@@ -310,7 +310,9 @@ by the deploy that generated them), writes `target/deploy/wrangler.deploy.jsonc`
 <path>`: this file's config with `HOSTED=1`, the public origin,
 `SITE_DOMAIN`, the store, the public host as a custom domain and the route
 `*.<site domain>/*` on the site domain's zone, `workers_dev` and preview
-URLs off, Workers Logs on, the diagnostics off unless `--diag`), builds the
+URLs off, Workers Logs on, a tenth of invocations traced (Workers Tracing:
+each invocation's CPU and wall time, the objects' included, and its calls to
+other objects; not the objects' SQL), the diagnostics off unless `--diag`), builds the
 web UI and the Worker, deploys, waits for `/healthz` on the public host to
 report the build it uploaded (saying whether it waits on DNS, the
 certificate, the Worker or the build from before the deploy), checks

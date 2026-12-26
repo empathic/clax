@@ -34,8 +34,8 @@
 //    `wrangler.jsonc` with `HOSTED=1`, the public origin, `SITE_DOMAIN`, the
 //    store, the public host as a custom domain and the route
 //    `*.<site domain>/*` on the site domain's zone, `workers_dev`
-//    and preview URLs off, Workers Logs on, and the diagnostics routes off
-//    (`--diag` turns them on, for `smoke-remote.mjs`'s probe, git token and
+//    and preview URLs off, Workers Logs on, a tenth of invocations
+//    traced, and the diagnostics routes off (`--diag` turns them on, for `smoke-remote.mjs`'s probe, git token and
 //    reconcile steps, with a reminder before and after the deploy to deploy
 //    again without it);
 // 6. builds the web UI and then the Worker (release), unless `--no-build`,
@@ -509,7 +509,14 @@ function deployConfig(o, pub, site, zone, account, github, legal, out, retired, 
   // The retired content host stays a custom domain of the Worker, which
   // answers its old asset addresses with a redirect to their sites.
   if (retired) c.routes.push({ pattern: new URL(retired).host, custom_domain: true });
-  c.observability = { enabled: true, head_sampling_rate: 1 };
+  // Every invocation's logs, and one trace in ten: `enabled` alone is
+  // Cloudflare's shorthand for logs and turns no trace on, so both are named.
+  c.observability = {
+    enabled: true,
+    head_sampling_rate: 1,
+    logs: { enabled: true, head_sampling_rate: 1 },
+    traces: { enabled: true, head_sampling_rate: 0.1 },
+  };
   // The base config's CONTENT_ORIGIN, if it still has one, is the retired
   // content host's: RETIRED_CONTENT_ORIGIN names it, from the record.
   const { CONTENT_ORIGIN: _old, RETIRED_CONTENT_ORIGIN: _base, ...base } = c.vars ?? {};

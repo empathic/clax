@@ -15,20 +15,23 @@ import type { MeBot, RunSummary } from "../bot/api";
 import type { CloneOptions } from "../ui/clone-api";
 import type { Remotes } from "../ui/publish-api";
 import { type Viewer, getViewer } from "../threads";
+import type { HostedMe } from "../hosted/api";
+import type { DraftView } from "./draft-model";
 
 /** The block's `deciders`: each route field the JSON body its route
  * answers this browser (`status[f]` its status; with none the field is
  * null and the shell asks), and `inbox` and `owner` as the daemon decides
  * them (null: not known). */
 export type Deciders = {
-  status: Partial<Record<"feedback" | "bot" | "hosted" | "summary" | "questions" | "clone" | "runs", number>>;
+  status: Partial<Record<"feedback" | "bot" | "hosted" | "summary" | "questions" | "clone" | "runs" | "drafts", number>>;
   feedback: unknown;
   bot: MeBot | null;
-  hosted: unknown;
+  hosted: HostedMe | null;
   summary: InboxSummary | null;
   questions: { questions: QuestionView[]; open: number } | null;
   clone: CloneOptions | null;
   runs: { runs: RunSummary[] } | null;
+  drafts?: { drafts: DraftView[] } | null;
   inbox: boolean | null;
   owner: boolean | null;
 };
@@ -151,6 +154,22 @@ export function botKnown(): MeBot | null | undefined {
   return block!.status.bot === 200 ? block!.bot : null;
 }
 
+/** The browser's hosted sign-in as the block holds it (`GET
+ * /api/hosted/me`'s answer; null: a local daemon, which has none), or
+ * undefined where the block does not say. */
+export function hostedKnown(): HostedMe | null | undefined {
+  const s = block?.status.hosted;
+  return s === 200 ? block!.hosted : s === 404 ? null : undefined;
+}
+
+/** The artifact's live drafts as the block holds them (none for a browser
+ * refused them), or undefined where the block does not say. */
+export function draftsKnown(): DraftView[] | undefined {
+  if (!answered("drafts")) return undefined;
+  const list = block!.status.drafts === 200 ? block!.drafts?.drafts : null;
+  return Array.isArray(list) ? list : [];
+}
+
 /** Clone's options for the artifact as known now: the block's, else the
  * answer asked as the page started once it is in (null: none, or it
  * failed); undefined while that is on its way. */
@@ -168,6 +187,8 @@ export function remotesAsked(): Promise<Remotes | null> | null { return remotesA
 /** ClaxBot's runs of the artifact as known now (empty: none, or not
  * answered); undefined while they are on their way. */
 export function runsKnown(): RunSummary[] | undefined { return runsNow; }
+/** Whether the bootstrap block holds them. */
+export function blockRuns(): boolean { return answered("runs"); }
 /** The same, as asked when the page started (null where nothing was asked). */
 export function runsAsked(): Promise<RunSummary[]> | null { return runsAsk; }
 
