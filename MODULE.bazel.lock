@@ -10449,7 +10449,7 @@
           "REPO_MAPPING:rules_rust+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
-          "FILE:@@//Cargo.lock acbd05bdd453c9c1ceeba8ac277d1390303e7523de3ee31c0622860dd581b67a",
+          "FILE:@@//Cargo.lock 5d3453d5f07cf6d45eb106019f145d0f3b21a0d565b49c985bc973c8a47f81d6",
           "FILE:@@//Cargo.toml 15b444525cea2210cfe7465d46e843c7b525faa962276cf73a82184bf8795a6b",
           "FILE:@@//crates/clax-core/Cargo.toml 5d7ecc8f8b15ba5fc42b7fb858a499b72e1c37e8a6d4750a294b7fad154d7d16",
           "FILE:@@//crates/clax-fake-exe/Cargo.toml d9b84359e174089cf720dfc6dedb3920f2fb53253b98dd4ecb9216e5fcfcd1df",
