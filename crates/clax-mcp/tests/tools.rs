@@ -288,6 +288,30 @@ async fn publish_passes_on_the_daemons_warnings_of_window_claude_calls() {
 }
 
 #[tokio::test]
+async fn publish_passes_on_what_the_daemon_says_of_a_clax_a_page_cannot_frame() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let other = "8r4m0nay3c5v";
+    let out = ok(t
+        .publish(Parameters(html(
+            "Gallery",
+            &format!(
+                "<iframe id=f></iframe><script>f.src = \"http://localhost:{}/a/{other}\"</script>",
+                ts.addr.port()
+            ),
+        )))
+        .await);
+    let said = out["warnings"].to_string();
+    assert!(
+        said.contains(&format!(
+            "frame its site root, http://{}/;",
+            ts.site_host(other)
+        )),
+        "{out}"
+    );
+}
+
+#[tokio::test]
 async fn stale_if_version_is_an_error_result_naming_current() {
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);

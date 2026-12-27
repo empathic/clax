@@ -417,12 +417,13 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     blocked("https://cdn.example.com", "base-uri");
     blocked("https://cdn.example.com", { toString: () => "script-src" });
     expect(ctl.state.get().blocked).toEqual([]);
-    // Each origin once, whatever directives name it.
+    // Each origin once, whatever directives name it, and once more for a frame of it.
     blocked("https://cdn.example.com");
     blocked("https://cdn.example.com");
     blocked("https://cdn.example.com", "style-src-elem");
     blocked("wss://relay.example:8443", "connect-src");
-    expect(ctl.state.get().blocked).toEqual(["https://cdn.example.com", "wss://relay.example:8443"]);
+    blocked("https://cdn.example.com", "frame-src");
+    expect(ctl.state.get().blocked).toEqual([{ origin: "https://cdn.example.com", frame: false }, { origin: "wss://relay.example:8443", frame: false }, { origin: "https://cdn.example.com", frame: true }]);
     // A page that floods: at most BLOCKED_MAX reports are kept.
     for (let i = 0; i < BLOCKED_MAX * 10; i++) blocked(`https://h${i}.example`, "img-src");
     expect(ctl.state.get().blocked.length).toBeLessThanOrEqual(BLOCKED_MAX);

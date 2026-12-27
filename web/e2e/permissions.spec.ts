@@ -199,9 +199,13 @@ test("a clax waiting to be framed is approved in the Permissions panel and liste
   const dialog = page.getByRole("dialog", { name: "Let “Forecast frames it” use these?" });
   await expect(dialog).toContainText(`“Ledger” (${B})`);
   await walkthroughShot(page, "approval-dialog", { clip: dialog, pad: 2 });
+  // A frame site approved reloads the page, which closes the panel; that
+  // load is waited for, so that it does not interrupt the navigation below.
+  await page.waitForLoadState("load");
+  const reloaded = page.waitForEvent("load");
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
-  // The server holds it: nothing waits. A frame site approved reloads the
-  // page, which closes the panel; opened again, it lists the clax approved.
+  await reloaded;
+  // The server holds it: nothing waits; opened again, the panel lists the clax approved.
   await expect.poll(async () => ((await api(d.base, d.token, `/api/artifacts/${artifact.id}`)) as { artifact: { pending_capabilities?: unknown } }).artifact.pending_capabilities ?? null).toBeNull();
   await page.goto("about:blank");
   await openArtifact(page, d.base, artifact.id, 1);

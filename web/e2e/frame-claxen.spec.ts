@@ -4,8 +4,10 @@
 // renders there; the bridge in it behaves as top-level.
 import type { Frame, Page } from "@playwright/test";
 import { test, expect, type Daemon, CONTRACT, api, approve, contentFrame, frameAt, openArtifact, publish, publishAs, registerSession, streamLive } from "./fixtures";
+import { hostedDaemon, memberOf, openAt, ownerOf, tokenAgent } from "./hosted-helpers";
+import { agentTokenOf } from "./queues-helpers";
 import { ownerCookie } from "./questions-helpers";
-import { walkthroughShot } from "./walkthrough";
+import { WALKTHROUGH_DIR, walkthroughShot } from "./walkthrough";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -248,4 +250,158 @@ test("a private clax framed by an approved clax it shares to signs in through a 
   await nextVersion("Private shared to A", b, 1, PRIVATE, {});
   await navigate(outer, `${siteOf(b)}/`);
   await expect.poll(() => inner()?.url()).toBe(REFUSED);
+});
+
+/** A page that sets its frame's address from script, as a gallery of claxen does. */
+const scripted = (src: string) => `<!doctype html><html><head><title>Gallery of games</title><style>
+:root { color-scheme: light dark; --ink: #1c1b19; --paper: #fbfaf7; }
+@media (prefers-color-scheme: dark) { :root { --ink: #eceae4; --paper: #1b1a18; } }
+body { margin: 0; padding: 24px; background: var(--paper); color: var(--ink); font-family: system-ui, sans-serif; }
+iframe { width: 100%; height: 320px; box-sizing: border-box; border: 1px solid #8a8a8a; border-radius: 6px; }
+</style></head><body><h1>Gallery of games</h1><iframe name="b" title="Game"></iframe>
+<script>const games = [{ url: ${JSON.stringify(src)} }]; document.querySelector("iframe").src = games[0].url;</script></body></html>`;
+
+test("a page that frames another clax at Clax's own address, or undeclared, is told what a frame needs, never to drop the Content Security Policy", async ({ page }) => {
+  const b = await worldClax("Game", FRAMED, FRAMED_DB);
+  const notice = page.locator("[data-blocked-notice]");
+  // At the shell's address: the report names Clax's origin alone, so the notice cannot say which clax.
+  const a = (await publish(d.base, d.token, "Gallery of games", { "index.html": scripted(`${d.base}/a/${b}`) })).artifact.id;
+  await openArtifact(page, d.base, a, 1);
+  await expect(notice).toContainText("This clax tried to show a Clax address in a frame, and Clax blocked it. A clax shows another clax at that clax's own site, and declares it (frame.sites): ask the agent that made the page to fix this.");
+  await expect(notice.getByTestId("blocked-sites")).toHaveText(new URL(d.base).origin);
+  await expect(notice.getByRole("button")).toHaveText(["Dismiss"]);
+  await expect(notice).not.toContainText("Content Security Policy");
+  if (WALKTHROUGH_DIR) {
+    const size = page.viewportSize()!;
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await walkthroughShot(page, `frame-notice-${colorScheme}`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator(".phone-tabs").getByRole("button", { name: "Page" }).click();
+      await expect(notice).toBeVisible();
+      await walkthroughShot(page, `frame-notice-${colorScheme}-phone`);
+      await page.setViewportSize(size);
+    }
+    await page.emulateMedia({ colorScheme: null });
+  }
+  // At its own site, but not declared: named by its ID.
+  await publish(d.base, d.token, "Gallery of games", { "index.html": scripted(`${siteOf(b)}/`) }, 1, a);
+  await page.goto("about:blank");
+  await openArtifact(page, d.base, a, 2);
+  await expect(notice).toContainText("This clax tried to show another clax, and Clax blocked it. The page must declare that clax by its ID (frame.sites): ask the agent that made the page to do that.");
+  await expect(notice.getByTestId("blocked-sites")).toHaveText(b);
+  await expect(notice.getByRole("button")).toHaveText(["Dismiss"]);
+  await walkthroughShot(page, "frame-notice-undeclared");
+  // Declared, it waits: the approval bar holds Review, and the notice has it once the bar is hidden.
+  await nextVersion("Gallery of games", a, 2, scripted(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await page.goto("about:blank");
+  await openArtifact(page, d.base, a, 3);
+  await expect(notice).toContainText("This clax tried to show another clax, which waits for your approval. Review it to let it show.");
+  const bar = page.locator("[data-approval-bar]");
+  await expect(bar).toBeVisible();
+  await expect(notice.getByRole("button")).toHaveText(["Dismiss"]);
+  await walkthroughShot(page, "frame-notice-waiting");
+  await bar.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: "Not now" }).click();
+  await expect(bar).toHaveCount(0);
+  await notice.getByRole("button", { name: "Review" }).click();
+  await expect(page.getByRole("button", { name: "Not now" })).toBeVisible();
+});
+
+/** What the approval dialog and the Permissions panel say of `name`, a clax that does not let clax `own` show it. */
+const closedWords = (name: string, own: string) => `${name} does not yet let this clax show it, so its frame stays blocked. To change that, its maker or their agent must publish it with this clax's ID in frame.share: ${own}`;
+
+test("whoever approves a framed clax is told while it does not let this one show it, until it does", async ({ page }) => {
+  const b = await worldClax("Game", FRAMED, FRAMED_DB);
+  const a = await placeholder("Gallery of games");
+  await nextVersion("Gallery of games", a, 1, scripted(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  const bar = page.locator("[data-approval-bar]");
+  const dialog = page.getByRole("dialog", { name: "Let “Gallery of games” use these?" });
+  const panel = page.getByRole("dialog", { name: /Permissions for/ });
+  const openPanel = async () => {
+    await page.getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "Permissions…" }).click();
+  };
+  await framedIn(page, a, 2);
+  await expect(bar).toContainText(`other claxen (“Game” (${b}))`);
+  await bar.getByRole("button", { name: "Review" }).click();
+  await expect(dialog.getByTestId("frame-closed")).toHaveText(closedWords(`“Game” (${b})`, a));
+  if (WALKTHROUGH_DIR) {
+    const size = page.viewportSize()!;
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await walkthroughShot(page, `frame-share-${colorScheme}`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      // Over the page, not the Activity tab a phone's width opened on.
+      await dialog.press("Escape");
+      await page.locator(".phone-tabs").getByRole("button", { name: "Page" }).click();
+      await bar.getByRole("button", { name: "Review" }).click();
+      await expect(dialog).toBeVisible();
+      await walkthroughShot(page, `frame-share-${colorScheme}-phone`);
+      await page.setViewportSize(size);
+    }
+    await page.emulateMedia({ colorScheme: null });
+  }
+  // The other clax lets this one show it meanwhile: opened again in the same view, the dialog has nothing more to say.
+  await nextVersion("Game", b, 1, FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
+  await dialog.press("Escape");
+  await bar.getByRole("button", { name: "Review" }).click();
+  await expect(dialog.getByTestId("frame-closed")).toHaveCount(0);
+  await expect(dialog).toContainText(`other claxen (“Game” (${b}))`);
+  // It no longer does, and is approved all the same: the panel's row says it now.
+  await nextVersion("Game", b, 2, FRAMED, FRAMED_DB);
+  await approve(d.base, d.token, a);
+  await framedIn(page, a, 2);
+  await openPanel();
+  const row = panel.locator("[data-permission='approved:frame']");
+  await expect(row.getByTestId("frame-closed")).toHaveText(closedWords(`“Game” (${b})`, a));
+  await walkthroughShot(page, "frame-share-panel");
+  // The other clax names this one: a fresh view shows it, and has nothing more to say.
+  await nextVersion("Game", b, 3, FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
+  await framedIn(page, a, 2);
+  await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
+  await openPanel();
+  await expect(row).toContainText(`Other claxen (“Game” (${b}))`);
+  await expect(panel.getByTestId("frame-closed")).toHaveCount(0);
+  // Nor has the dialog, when the approval is asked for again (the open
+  // shell reloads itself at the withdrawal; that load is waited for).
+  await streamLive(page);
+  await page.waitForLoadState("load");
+  const reloaded = page.waitForEvent("load");
+  await api(d.base, d.token, `/api/artifacts/${a}/capability-approval/frame`, { method: "DELETE" });
+  await reloaded;
+  await framedIn(page, a, 2);
+  await expect(bar).toContainText(`other claxen (“Game” (${b}))`);
+  await bar.getByRole("button", { name: "Review" }).click();
+  await expect(dialog).toContainText("Show these claxen inside this page");
+  await expect(dialog.getByTestId("frame-closed")).toHaveCount(0);
+});
+
+test("nothing is said of a framed clax the approver may not read", async ({ browser }) => {
+  const { d: h, origin } = await hostedDaemon();
+  try {
+    // Two of the owner's, neither letting anyone show it; Sam may read the first alone.
+    const open = (await publish(h.base, h.token, "Open", { "index.html": "<p>open</p>" })).artifact.id;
+    const secret = (await publish(h.base, h.token, "Secret", { "index.html": "<p>secret</p>" })).artifact.id;
+    const owner = await ownerOf(browser, origin);
+    const sam = await memberOf(browser, owner, origin, "Sam", [
+      { type: "clax-artifacts", actions: ["create"], locations: ["*"] },
+      { type: "clax-artifacts", actions: ["read", "update"], locations: ["own"] },
+      { type: "clax-artifacts", actions: ["read"], locations: [open] },
+    ]);
+    const agent = await tokenAgent(origin, await agentTokenOf(sam, "sam-laptop"), "gallery-writer");
+    const made = await agent.call("publish", { contract: CONTRACT, title: "Gallery", html: "<title>Gallery</title><p>gallery</p>", capabilities: { frame: { sites: [secret, open] } } });
+    expect(made.isError, made.text).toBeFalsy();
+    const a = /\/a\/([0-9a-z]{12})/.exec(made.text)![1];
+    const read = sam.waitForResponse(r => new URL(r.url()).pathname === `/api/artifacts/${secret}`);
+    await openAt(sam, origin, a, 1);
+    // Sam's read of it was answered as one of a clax that does not exist.
+    expect((await read).status()).toBe(404);
+    const bar = sam.locator("[data-approval-bar]");
+    await expect(bar).toContainText(`other claxen (${secret}, “Open” (${open}))`);
+    await bar.getByRole("button", { name: "Review" }).click();
+    await expect(sam.getByRole("dialog").getByTestId("frame-closed")).toHaveText(closedWords(`“Open” (${open})`, a));
+  } finally {
+    await h.stop();
+  }
 });

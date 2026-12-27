@@ -194,6 +194,9 @@ pub struct Published {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// What the publisher is told of the version, which never refused it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// The artifact a run works on, for the prompt.
@@ -278,6 +281,12 @@ pub trait BotHost: MaybeSendSync {
         op: &str,
         args: &[Value],
     ) -> Result<WritePlan<'s>, HostError>;
+
+    /// Where the claxen of this Clax are served, which `draft.check`
+    /// reads a page's frames against; `None` (the default) checks none.
+    fn framing(&self) -> Option<clax_core::framing::SiteFraming> {
+        None
+    }
 
     /// Checks publishing `draft` as the next version of the run's
     /// artifact and answers how; the plan's value is a [`Published`].

@@ -16,7 +16,7 @@ function show(over: Partial<{ busy: boolean; owner: boolean }> = {}) {
   const calls = { approve: vi.fn(), notNow: vi.fn(), close: vi.fn() };
   const target = document.createElement("div");
   document.body.append(target);
-  const c = mount(ApprovalDialog, { target, props: { pending, title: "Forecast", busy: false, owner: true, ...over, onApprove: calls.approve, onNotNow: calls.notNow, onClose: calls.close } });
+  const c = mount(ApprovalDialog, { target, props: { pending, id: "7q3k9mzx2b4t", title: "Forecast", busy: false, owner: true, ...over, onApprove: calls.approve, onNotNow: calls.notNow, onClose: calls.close } });
   open.push({ unmount: () => unmount(c) });
   flushSync();
   const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
@@ -73,7 +73,7 @@ describe("ApprovalDialog", () => {
     const calls = { approve: vi.fn(), notNow: vi.fn(), close: vi.fn() };
     const target = document.createElement("div");
     document.body.append(target);
-    const c = mount(ApprovalDialog, { target, props: { get pending() { return now.current; }, title: "Forecast", busy: false, owner: true, onApprove: calls.approve, onNotNow: calls.notNow, onClose: calls.close } });
+    const c = mount(ApprovalDialog, { target, props: { get pending() { return now.current; }, id: "7q3k9mzx2b4t", title: "Forecast", busy: false, owner: true, onApprove: calls.approve, onNotNow: calls.notNow, onClose: calls.close } });
     open.push({ unmount: () => unmount(c) });
     flushSync();
     const approve = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(b => b.textContent === "Approve")!;

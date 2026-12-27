@@ -12,8 +12,9 @@
   // loaded the first time there is a draft or the view is a spectator; so
   // is the notice that offers the page in a tab when the frame could not
   // open it (view/open-in-tab.svelte). The notice that Clax's lockdown
-  // blocked the page from other sites (BlockedNotice) sits in the foot too,
-  // loaded the first time a page reports one, for a clax still at `self`
+  // blocked the page from other sites, or from another clax it tried to
+  // show in a frame (BlockedNotice), sits in the foot too, loaded the
+  // first time a page reports one, for a clax still at `self`
   // (and, to whoever may approve, once it is `unrestricted`, to reload).
   // The pins show while the Pins switch is on (`s.pins`); their
   // colours and the card a pin opens (ui/pin-chunk.ts) load after the first
@@ -23,11 +24,12 @@
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";
   import { getToken } from "../api";
-  import { type ClaxTitles, claxTitles } from "../caps/approval";
+  import { type FramedClaxen, framedReader } from "../caps/approval";
+  import type { Declared } from "../caps/availability";
   import { partFailed } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
   import { shellPath } from "../route";
-  import { type ArtifactController, type Loaded, type ViewState, policyOf, viewReady } from "../view/artifact-controller";
+  import { type ArtifactController, type Loaded, type ViewState, listOf, policyOf, viewReady } from "../view/artifact-controller";
   import { afterPaint } from "../view/after-paint";
   import type { Thread } from "../threads";
   import { permissionsOpen } from "./more-menu.svelte";
@@ -49,15 +51,21 @@
   const pending = $derived(ctl.pending(s));
   let reviewing = $state(false);
   $effect(() => { if (!pending) reviewing = false; });
-  // The titles of the claxen the version waits to frame, read once per list;
-  // until they come (or for one this viewer does not list) a clax is named by its ID.
-  let titles = $state<ClaxTitles>(new Map());
+  // The claxen the version waits to frame, for whoever may approve them: each
+  // read once when the bar lists them and once at each opening of the dialog
+  // (`opened`), as their makers may have changed them since; the last answer
+  // stands until the next comes. Without one (or for a clax this viewer may
+  // not read) a clax is named by its ID and nothing more is said of it.
+  let framed = $state.raw<FramedClaxen | undefined>();
+  let opened = $state(0);
+  function review() { opened++; reviewing = true; }
   const framesKey = $derived((pending?.frames ?? []).join(","));
   $effect(() => {
+    void opened;
     const ids = framesKey ? framesKey.split(",") : [];
     if (!ids.length) return;
     let gone = false;
-    void claxTitles(ids).then(t => { if (!gone) titles = t; });
+    void framedReader(ctl.id)(ids).then(f => { if (!gone) framed = f; });
     return () => { gone = true; };
   });
   // Whether this viewer is the owner (holds the token): the owner's approval also lets the page reach its hosts and Claude.
@@ -130,14 +138,18 @@
       <drafts.Banner {s} {shown} onShow={a => ctl.showDraftOf(a)} onBack={() => ctl.backFromDraft()} />
     {/if}
     {#if pending && !s.deleted}
-      <ApprovalBar {pending} {titles} onReview={() => { reviewing = true; }} />
+      <ApprovalBar {pending} titles={framed?.titles} onReview={review} />
     {/if}
     {#if s.spectator && SpectatorBanner}
       <SpectatorBanner code={s.spectator.code} joinable={s.spectator.joinable} onJoin={() => ctl.joinLive()} />
     {/if}
     {#if blockedShown && Blocked}
       {@const open = permissionsOpen.current}
-      <Blocked origins={s.blocked} admin={s.data.artifact.may_approve === true} unrestricted={policyOf(s) === "unrestricted"}
+      {@const a = s.data.artifact}
+      {@const admin = a.may_approve === true}
+      <Blocked refused={s.blocked} view={{ admin, unrestricted: policyOf(s) === "unrestricted", id: ctl.id, site: s.origin ?? "", shell: location.origin,
+        active: listOf((a.capabilities_in_force ?? {}) as Declared, "frame", "sites"), waiting: (admin && a.pending_capabilities?.frames) || [] }}
+        onReview={pending ? null : () => { ctl.showApproval(); review(); }}
         onPermissions={open ? () => open("policy") : null} onReload={() => ctl.reloadHere()} onDismiss={() => ctl.dismissBlocked()} />
     {/if}
   </div>
@@ -157,7 +169,7 @@
     <div class="banner notice" role="alert"><span>{s.notice}</span><button onclick={() => ctl.dismissNotice()}>Dismiss</button></div>
   {/if}
   {#if reviewing && pending}
-    <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog {pending} id={ctl.id} title={s.data?.artifact.title ?? ""} {framed} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown); }} onClose={() => { reviewing = false; }} />
   {/if}
   {#if s.ask && !s.native?.includes("ask")}<PromptDialog ask={s.ask} />{/if}
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}

@@ -33,12 +33,17 @@ interface Problem {
   message: string;
 }
 interface CheckReport {
+  /** There are no `problems`; `notes` do not count. */
   ok: boolean;
   problems: Problem[];
+  /** What is blocked only if the page frames an address its text may only link to. Fix what applies. */
+  notes: Problem[];
 }
 interface PublishResult {
   version: Int;
   url?: string;
+  /** What does not work in the version as it stands, though it is published, and who must do what. */
+  warnings?: string[];
 }
 interface RebaseReport {
   version: Int;

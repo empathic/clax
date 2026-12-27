@@ -160,12 +160,14 @@
       },
       "draft.check: a draft that passes": {
         "returned": {
+          "notes": [],
           "ok": true,
           "problems": []
         }
       },
       "draft.check: a page that breaks the contract": {
         "returned": {
+          "notes": [],
           "ok": false,
           "problems": [
             {
@@ -338,6 +340,6 @@
       }
     }
   },
-  "content_bytes": 6627,
+  "content_bytes": 6649,
   "is_error": null
 }

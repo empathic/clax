@@ -146,6 +146,7 @@ pub mod bot;
 pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod core;
+mod framing;
 pub mod github;
 pub mod hosted;
 pub mod integrations;

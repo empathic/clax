@@ -443,8 +443,9 @@ pub async fn list(
 /// agent channel's reader. Its `pending_capabilities` says what the
 /// declaration holds that waits for approval in Clax (`say_pending`), and
 /// its `warnings`, present when there is one, the lines of page text that
-/// call the legacy runtime (`window.claude`) the version is not served
-/// ([`legacy_warnings`]): a warning never refuses the publish.
+/// call the legacy runtime (`window.claude`) the version is not served and
+/// the claxen its pages frame in vain ([`publish_warnings`]): a warning
+/// never refuses the publish.
 pub async fn create(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::ArtifactsCreate>,
@@ -489,7 +490,11 @@ pub async fn create(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let scan = LegacyScan::of(&p);
+    let scan = PageScan::of(&p);
+    let frames = Frames {
+        site: clax_http::site_access::instance_framing(&s),
+        reader: reader.clone(),
+    };
     let (artifact, version, warnings) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -528,7 +533,7 @@ pub async fn create(
                 },
                 None => None,
             };
-            let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
+            let warnings = publish_warnings(st, scan, &frames, &artifact, &version).await;
             let (mut a, v) = vis.filter_published(st, &artifact, &version)?;
             if lineage.is_some() {
                 a["forked_from"] = json!(lineage);
@@ -1655,7 +1660,11 @@ pub async fn publish(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let mut scan = LegacyScan::of(&p);
+    let mut scan = PageScan::of(&p);
+    let frames = Frames {
+        site: clax_http::site_access::instance_framing(&s),
+        reader: SourceReader::new(a.caller.clone(), a.member().cloned(), s.hosted.is_some()),
+    };
     let (artifact, version, warnings) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -1684,6 +1693,7 @@ pub async fn publish(
                 && let Some(prev) = st.get_version(&id, n)?
             {
                 p.hidden = vis.filter_hidden_files(&prev);
+                scan.hidden = p.hidden.clone();
             }
             p.publish_key = publish_key_of(&grant, &key);
             let approved = st.capability_approval(&id)?;
@@ -1707,7 +1717,7 @@ pub async fn publish(
                     crate::routes::threads::publish_thread(&ctx, st, &t);
                 }
             }
-            let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
+            let warnings = publish_warnings(st, scan, &frames, &artifact, &version).await;
             let (a, v) = vis.filter_published(st, &artifact, &version)?;
             Ok((a, v, warnings))
         })
@@ -1907,16 +1917,19 @@ fn pending_of(
 }
 
 /// What a publish's files are read for before the store takes them, so
-/// its answer can warn of calls into the legacy runtime
-/// ([`legacy_warnings`]): the lines of the page text it puts that call
-/// `window.claude`, the paths it puts, and whether the files it carries
-/// from the previous version are read too.
-struct LegacyScan {
+/// its answer can warn of calls into the legacy runtime and of claxen its
+/// pages cannot frame ([`publish_warnings`]): the lines of the page text it
+/// puts that call `window.claude`, the pages it puts that hold a frame,
+/// the paths it puts, and whether the files it carries from the previous
+/// version are read too.
+struct PageScan {
     calls: Vec<String>,
+    /// The path and text of each ([`crate::framing::put_pages`]).
+    frames: Vec<(String, String)>,
     put: std::collections::BTreeSet<String>,
     /// The publish puts `clax.json` or declares a root (by the `contract`
     /// argument or that `clax.json`), or the artifact's stored root is
-    /// legacy ([`LegacyScan::note_stored_root`]): each may move a page off the
+    /// legacy ([`PageScan::note_stored_root`]): each may move a page off the
     /// legacy runtime with files it does not send.
     carried: bool,
     /// The publish declares no root, by the `contract` argument or a
@@ -1925,13 +1938,25 @@ struct LegacyScan {
     /// What the publish's own check has to tell the publisher
     /// (`ValidatedPublish::warnings`).
     said: Vec<String>,
+    /// Carried files withheld from the publish's reader, whose text its
+    /// answer quotes nothing of (`ValidatedPublish::hidden`).
+    hidden: Vec<String>,
 }
 
-impl LegacyScan {
-    fn of(p: &clax_core::publish::ValidatedPublish) -> LegacyScan {
+/// What the answer's words on framing are made with
+/// ([`crate::framing::warnings`]): where claxen are served here, and whose
+/// reading of another clax counts.
+struct Frames {
+    site: clax_core::framing::SiteFraming,
+    reader: SourceReader,
+}
+
+impl PageScan {
+    fn of(p: &clax_core::publish::ValidatedPublish) -> PageScan {
         use clax_core::publish::FileChange;
-        LegacyScan {
+        PageScan {
             calls: clax_core::contract::legacy_calls_in(&p.files),
+            frames: crate::framing::put_pages(p),
             put: p
                 .files
                 .iter()
@@ -1945,6 +1970,7 @@ impl LegacyScan {
                 ),
             undeclared: p.contract.is_none(),
             said: p.warnings.clone(),
+            hidden: Vec::new(),
         }
     }
 
@@ -1960,7 +1986,29 @@ impl LegacyScan {
     }
 }
 
-/// The publish answer's `warnings` for `version` of `artifact`, which the
+/// The publish answer's `warnings` ([`warnings_of`]), after what the
+/// publish's own check said (an argument it did not follow). Empty when
+/// there is nothing to say. The version is made by now, so a warning never
+/// refuses the publish, nor does a failure to work the warnings out: it is
+/// logged, and the answer goes without them.
+async fn publish_warnings(
+    st: &Store,
+    mut scan: PageScan,
+    frames: &Frames,
+    artifact: &Artifact,
+    version: &clax_core::model::Version,
+) -> Vec<String> {
+    let mut out = std::mem::take(&mut scan.said);
+    match warnings_of(st, scan, frames, artifact, version).await {
+        Ok(more) => out.extend(more),
+        Err(e) => {
+            tracing::warn!(artifact = %artifact.id, version = version.n, error = %e, "a publish's warnings were not worked out");
+        }
+    }
+    out
+}
+
+/// What there is to tell of `version` of `artifact`, which the
 /// publish `scan` read made: when the version is served under a `clax@`
 /// root, one naming each `path:line` of its page text that calls the
 /// legacy runtime it is not served ([`clax_core::contract::legacy_warning`]).
@@ -1968,31 +2016,35 @@ impl LegacyScan {
 /// previous version are read too when the publish put `clax.json`, passed
 /// the `contract` argument, or found the stored root legacy (a page moving
 /// off the legacy runtime does one of these), and otherwise were read when
-/// the version that last declared the root was. Before it, what the
-/// publish's own check said (an argument it did not follow), and, for an
+/// the version that last declared the root was. Before it, for an
 /// artifact's first version whose publish declared no root, the root it
 /// was given and how to choose another
-/// ([`clax_core::contract::inferred_notice`]). Empty when there is
-/// nothing to say; a warning never refuses the publish.
-async fn legacy_warnings(
+/// ([`clax_core::contract::inferred_notice`]). After it, whatever the
+/// root, since any version may declare `frame`, the claxen the version
+/// cannot frame as it stands ([`crate::framing::warnings`]): of the pages
+/// the publish put, and under a `clax@` root of the carried files read for
+/// `window.claude`. A version that stays legacy reads no carried file.
+///
+/// # Errors
+/// The store's.
+async fn warnings_of(
     st: &Store,
-    scan: LegacyScan,
+    scan: PageScan,
+    frames: &Frames,
     artifact: &Artifact,
     version: &clax_core::model::Version,
 ) -> clax_core::Result<Vec<String>> {
     let id = ArtifactId::parse(&artifact.id)?;
-    let mut out = scan.said;
+    let mut out = Vec::new();
     if scan.undeclared
         && version.n == 1
         && let Some(root) = st.version_root(&id, 1).await?
     {
         out.push(clax_core::contract::inferred_notice(root));
     }
-    if clax_core::contract::parse_root(&artifact.contract_version).is_none() {
-        return Ok(out);
-    }
-    let mut calls = scan.calls;
-    if scan.carried {
+    let legacy = clax_core::contract::parse_root(&artifact.contract_version).is_none();
+    let (mut calls, mut pages) = (scan.calls, scan.frames);
+    if scan.carried && !legacy {
         for (path, meta) in &version.files {
             if scan.put.contains(path) || !clax_core::contract::page_text(&meta.content_type) {
                 continue;
@@ -2001,6 +2053,11 @@ async fn legacy_warnings(
                 && let Ok(text) = std::str::from_utf8(&bytes)
             {
                 calls.extend(clax_core::contract::legacy_calls(path, text));
+                if !scan.hidden.contains(path)
+                    && let Some(page) = crate::framing::framing_page(&meta.content_type, &bytes)
+                {
+                    pages.push((path.clone(), page.to_string()));
+                }
             }
         }
     }
@@ -2009,7 +2066,18 @@ async fn legacy_warnings(
         let path = |s: &str| s.rsplit_once(':').map_or(s, |(p, _)| p).to_string();
         path(a).cmp(&path(b))
     });
-    out.extend(clax_core::contract::legacy_warning(&calls));
+    if !legacy {
+        out.extend(clax_core::contract::legacy_warning(&calls));
+    }
+    pages.sort();
+    out.extend(crate::framing::warnings(
+        st,
+        &frames.site,
+        &id,
+        &artifact.capabilities,
+        &pages,
+        |other| frames.reader.may_read(st, other),
+    )?);
     Ok(out)
 }
 

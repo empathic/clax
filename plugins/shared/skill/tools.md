@@ -48,7 +48,7 @@ Arguments:
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
 number), `title`, `files` (the published paths), `note`, `note_truncated`, and
-`addressed` (the thread IDs linked to the new version), `waiting` when a declared capability awaits approval in Clax, and `warnings` when the page's files still call `window.claude` (each line named; the version is published).
+`addressed` (the thread IDs linked to the new version), `waiting` when a declared capability awaits approval in Clax, and `warnings` when the page's files still call `window.claude` (each line named) or a page cannot show another clax in a frame as it stands (each clax named, with the address to frame and what each side declares). The version is published either way.
 
 Update workflow: the `version` from the last `publish` or `read` of that artifact
 is the `if_version` for the next update. Pass it whenever you might not be the

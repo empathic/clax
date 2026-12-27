@@ -591,6 +591,15 @@ pub fn site_framing(s: &AppState, host: &str) -> crate::content_policy::SiteFram
     }
 }
 
+/// [`site_framing`] at this instance's own address ([`public_origin`]),
+/// for what is told of a version's pages without a site's request
+/// ([`clax_core::framing::Framing`]).
+pub fn instance_framing(s: &AppState) -> crate::content_policy::SiteFraming {
+    let origin = public_origin(s);
+    let host = origin.split_once("://").map_or(&*origin, |(_, h)| h);
+    site_framing(s, host)
+}
+
 /// `max-age` of `Strict-Transport-Security` on an `https` site: a year.
 pub const HSTS: &str = "max-age=31536000; includeSubDomains";
 

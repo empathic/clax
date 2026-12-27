@@ -5,9 +5,12 @@
 //! (`index.html`) must also follow the page contract (`docs/contract.md`,
 //! "Page contract"): a non-empty `<title>`, a viewport `<meta>`, tokens on
 //! `:root`, both dark-mode blocks and an explicit `body` background, read
-//! from its inline styles and the draft stylesheets it links.
+//! from its inline styles and the draft stylesheets it links. [`frames`]
+//! adds the claxen its pages frame, or name, in a way that is blocked.
 
 use crate::draft::Draft;
+use clax_core::ArtifactId;
+use clax_core::framing::{FrameFinding, Framing, SiteFraming};
 use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
     BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
@@ -22,7 +25,8 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
     /// `html_parse`, `script_syntax`, `missing_file`, `absolute_path`,
-    /// `title`, `viewport`, `tokens`, `dark_mode`, `body_background`.
+    /// `title`, `viewport`, `tokens`, `dark_mode`, `body_background`,
+    /// `frame`.
     pub rule: &'static str,
     pub message: String,
 }
@@ -30,8 +34,21 @@ pub struct Problem {
 /// What `draft.check` reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
+    /// There are no `problems`; `notes` do not count.
     pub ok: bool,
     pub problems: Vec<Problem>,
+    /// What is wrong only if the page does what its text does not say, as
+    /// framing an address rather than linking to it.
+    pub notes: Vec<Problem>,
+}
+
+impl Report {
+    /// What was found and `more`: its problems, then its notes.
+    pub fn add(&mut self, (problems, notes): (Vec<Problem>, Vec<Problem>)) {
+        self.problems.extend(problems);
+        self.notes.extend(notes);
+        self.ok = self.problems.is_empty();
+    }
 }
 
 /// The most problems reported for one file and rule.
@@ -291,6 +308,10 @@ fn contract_problems(path: &str, s: &Scan, css: &str, out: &mut Vec<Problem>) {
     }
 }
 
+fn is_html(path: &str) -> bool {
+    path.ends_with(".html") || path.ends_with(".htm")
+}
+
 /// Checks `draft`. Inline classic scripts are parsed by the sandbox
 /// contract's engine-independent check ([`clax_bot_sandbox::check_body`]),
 /// as the body a script would be: it runs nothing.
@@ -298,8 +319,7 @@ pub fn check(draft: &Draft) -> Report {
     let mut problems = Vec::new();
     let files = draft.files();
     for (path, entry) in files {
-        let html = path.ends_with(".html") || path.ends_with(".htm");
-        if !html {
+        if !is_html(path) {
             continue;
         }
         let Ok(text) = std::str::from_utf8(&entry.content) else {
@@ -371,7 +391,51 @@ pub fn check(draft: &Draft) -> Report {
     Report {
         ok: problems.is_empty(),
         problems,
+        notes: Vec::new(),
     }
+}
+
+/// The other claxen the pages of `draft`, a draft of `own`, name in a way
+/// that is blocked in a frame as its `clax.json` declares
+/// ([`clax_core::framing::Framing::findings`]), one of rule `frame` each:
+/// the certain are problems and the conditional notes. The candidates are
+/// left to the publish, which looks up who may read them. A `clax.json`
+/// that does not parse declares nothing here, and is the publish's to
+/// refuse.
+pub fn frames(
+    draft: &Draft,
+    own: &ArtifactId,
+    site: &SiteFraming,
+    unrestricted: bool,
+) -> (Vec<Problem>, Vec<Problem>) {
+    let files = draft.files();
+    let declared = files
+        .get(clax_core::manifest::MANIFEST_PATH)
+        .and_then(|e| clax_core::manifest::parse(&e.content).ok())
+        .map(|m| m.capabilities)
+        .unwrap_or_default();
+    let pages = files
+        .iter()
+        .filter(|(path, _)| is_html(path))
+        .filter_map(|(path, e)| Some((path.as_str(), std::str::from_utf8(&e.content).ok()?)));
+    let found = Framing {
+        own: Some(own),
+        site,
+        declared: &declared,
+        unrestricted,
+    }
+    .findings(pages);
+    let of = |list: Vec<FrameFinding>| {
+        list.into_iter()
+            .map(|f| Problem {
+                path: f.path,
+                line: None,
+                rule: "frame",
+                message: f.message,
+            })
+            .collect()
+    };
+    (of(found.certain), of(found.conditional))
 }
 
 #[cfg(test)]
@@ -474,6 +538,64 @@ mod tests {
             .collect();
         assert_eq!(about.len(), 1, "{about:?}");
         assert!(about[0].message.contains("x/missing.css"));
+    }
+
+    #[test]
+    fn a_frame_that_is_blocked_is_a_problem_and_one_that_may_be_a_note() {
+        const A: &str = "7q3k9mzx2b4t";
+        const B: &str = "8r4m0nay3c5v";
+        let site = SiteFraming {
+            shells: vec!["https://clax.example".into()],
+            scheme: "https".into(),
+            domain: "clax.run".into(),
+            port: None,
+        };
+        let own = ArtifactId::parse(A).unwrap();
+        let shell = format!("<iframe src=\"https://clax.example/a/{B}\"></iframe>");
+        let root = format!("<iframe src=\"https://{B}.clax.run/\"></iframe>");
+        let open = format!("<a href=\"https://clax.example/a/{B}\">Open</a>");
+        let linked = format!("{open}<iframe srcdoc=\"<p>x\"></iframe>");
+        let set = format!(
+            "<iframe id=f></iframe><script>const g = {{url: \"https://clax.example/a/{B}\"}}; f.src = g.url;</script>"
+        );
+        // As the prompt says to frame another clax.
+        let made = format!(
+            "<iframe id=f></iframe><script>f.src = location.protocol + \"//\" + location.host.replace(/^[^.]+/, \"{B}\") + \"/\";</script>"
+        );
+        let both = format!("{open}{made}");
+        let none = "{\"capabilities\": {}}";
+        let sites = format!("{{\"capabilities\": {{\"frame\": {{\"sites\": [\"{B}\"]}}}}}}");
+        for (name, html, manifest, problems, notes) in [
+            ("the shell address", &shell, none, 1, 0),
+            ("the shell address, declared", &shell, &*sites, 1, 0),
+            ("the site, undeclared", &root, none, 1, 0),
+            ("the site, a manifest unread", &root, "not json", 1, 0),
+            ("the site, declared", &root, &*sites, 0, 0),
+            ("a link beside another frame", &linked, none, 0, 1),
+            ("set by a script, declared", &set, &*sites, 0, 1),
+            ("as the prompt says, with a link", &both, &*sites, 0, 0),
+            ("the same undeclared", &both, none, 0, 1),
+            ("an ID alone, left to the publish", &made, none, 0, 0),
+        ] {
+            let d = draft(&[("index.html", html), ("clax.json", manifest)]);
+            let mut r = Report {
+                ok: true,
+                problems: vec![],
+                notes: vec![],
+            };
+            r.add(frames(&d, &own, &site, false));
+            assert_eq!(
+                (r.problems.len(), r.notes.len()),
+                (problems, notes),
+                "{name}: {r:?}"
+            );
+            assert_eq!(r.ok, problems == 0, "{name}");
+            for p in r.problems.iter().chain(&r.notes) {
+                assert_eq!((p.path.as_str(), p.rule), ("index.html", "frame"));
+                let says = format!("frame its site root, https://{B}.clax.run/;");
+                assert!(p.message.contains(&says), "{}", p.message);
+            }
+        }
     }
 
     #[test]

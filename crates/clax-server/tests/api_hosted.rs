@@ -5287,6 +5287,74 @@ async fn a_forks_source_is_named_only_to_who_may_read_the_source() {
 }
 
 #[tokio::test]
+async fn a_publish_says_a_framed_clax_does_not_share_only_to_who_may_read_it() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let open = site.titled("Open").await;
+    let secret = site.titled("Secret").await;
+    let (sam, _) = site
+        .person_with(
+            &owner,
+            "Sam",
+            json!([
+                {"type": "clax-artifacts", "actions": ["create"], "locations": ["*"]},
+                {"type": "clax-artifacts", "actions": ["read", "update"], "locations": ["own"]},
+                {"type": "clax-artifacts", "actions": ["read"], "locations": [open]},
+            ]),
+        )
+        .await;
+    let mut agent = site.token_agent(&sam, "sam-laptop").await;
+    assert_eq!(agent.initialize("summary-writer").await, 200);
+    // Neither shares itself, and one exists nowhere: Sam's agent hears of
+    // the one Sam reads alone.
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<p>1", "title": "Gallery",
+                "capabilities": {"frame": {"sites": [secret, open, "8r4m0nay3c5v"]}}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let out = tool_json(&r);
+    let said = out["warnings"].as_array().expect("warned");
+    assert_eq!(said.len(), 1, "{out}");
+    assert!(
+        said[0]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("clax {open} does not yet let this clax show it")),
+        "{out}"
+    );
+    // Nor do quoted IDs a page may frame, undeclared, tell more.
+    let ids = format!("<iframe></iframe><script>['{secret}', '{open}', '8r4m0nay3c5v']</script>");
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": ids, "title": "Gallery"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let out = tool_json(&r);
+    let said = out["warnings"].as_array().expect("warned");
+    assert_eq!(said.len(), 1, "{out}");
+    let starts = format!("index.html: this page names clax {open}, which");
+    assert!(said[0].as_str().unwrap().starts_with(&starts), "{out}");
+    // The owner's agent, by the token, reads both.
+    let (s, v) = site
+        .ts
+        .token_call(
+            reqwest::Method::POST,
+            "/api/artifacts",
+            json!({"contract": "clax@1.0", "title": "Gallery", "files": {"index.html": {"content": "<p>1"}},
+                "capabilities": {"frame": {"sites": [secret, open]}}}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["warnings"].as_array().map(Vec::len), Some(2), "{v}");
+}
+
+#[tokio::test]
 async fn an_agent_token_forks_through_the_mcp_adapter_within_its_persons_rights() {
     let site = Site::new().await;
     let owner = site.owner().await;

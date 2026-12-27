@@ -737,3 +737,24 @@ async fn a_drafts_documents_are_the_owners_alone() {
     .await;
     assert_eq!(s, 404, "{v}");
 }
+
+/// A draft artifact is framed by no other clax whatever it declares, so a
+/// publish that lists one is told that, not to have it share itself.
+#[tokio::test]
+async fn a_publish_that_frames_a_draft_is_told_it_is_one() {
+    let ts = TestServer::spawn().await;
+    let d = id(&draft(&ts, None, json!({"frame": {"share": "*"}})).await);
+    let (s, v) = send(authed(&ts, Method::POST, "/api/artifacts").json(&json!({
+        "contract": "clax@1.0", "title": "Gallery",
+        "capabilities": {"frame": {"sites": [d]}},
+        "files": {"index.html": {"content": "<p>x"}}
+    })))
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        v["warnings"],
+        json!([format!(
+            "clax {d} is a draft, so a frame of it is blocked, whatever it declares"
+        )])
+    );
+}

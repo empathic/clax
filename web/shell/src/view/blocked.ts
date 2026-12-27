@@ -1,6 +1,6 @@
 // What Clax's lockdown blocked the greeted page from (`clax:blocked`, from
 // the bridge's `blocked.ts`): the other sites' origins the artifact page's
-// notice names. The page can post the message itself, so each is checked
+// notice names, each with whether the page tried to show it in a frame. The page can post the message itself, so each is checked
 // for its shape and length, kept as text, at most `BLOCKED_MAX` a document,
 // and nothing is done because of it but saying so.
 import { BLOCKED_DIRECTIVE, BLOCKED_MAX, BLOCKED_ORIGIN_MAX } from "../../../bridge/src/protocol";
@@ -19,22 +19,33 @@ export function blockedReport(m: unknown, own: string): { directive: string; ori
   return { directive, origin };
 }
 
+/** An origin the page was refused: `frame`, for an `<iframe>` of it, else
+ * for anything else. */
+export type Refused = { origin: string; frame: boolean };
+
+/** The directives a refused `<iframe>` is reported by. Chromium, Firefox
+ * and Safari name `frame-src`, whether the policy has one or `default-src`
+ * stands in for it; a browser that names the directive that stood in says
+ * `child-src` or `default-src`. */
+const FRAME_DIRECTIVE = /^(frame|child|default)-src$/;
+
 /** The reports of one document: each directive and origin once, at most
- * `BLOCKED_MAX`; `origins` the distinct origins, first reported first. */
+ * `BLOCKED_MAX`; `sites` the distinct refusals, first reported first. */
 export class BlockedSites {
   private seen = new Set<string>();
-  origins: string[] = [];
+  sites: Refused[] = [];
   /** Takes `m` (a `clax:blocked` from a page on `own`): true when it
-   * named an origin not named before. */
+   * told of a refusal not told before. */
   add(m: unknown, own: string): boolean {
     const r = blockedReport(m, own);
     if (!r || this.seen.size >= BLOCKED_MAX) return false;
     const k = `${r.directive} ${r.origin}`;
     if (this.seen.has(k)) return false;
     this.seen.add(k);
-    if (this.origins.includes(r.origin)) return false;
-    this.origins = [...this.origins, r.origin];
+    const frame = FRAME_DIRECTIVE.test(r.directive);
+    if (this.sites.some(s => s.origin === r.origin && s.frame === frame)) return false;
+    this.sites = [...this.sites, { origin: r.origin, frame }];
     return true;
   }
-  clear(): void { this.seen.clear(); this.origins = []; }
+  clear(): void { this.seen.clear(); this.sites = []; }
 }

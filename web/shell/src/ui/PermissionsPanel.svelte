@@ -8,8 +8,9 @@
   // token, so a viewer without one sees those rows without Revoke. A row
   // waiting for approval offers Review, which opens the approval dialog
   // (ApprovalDialog). A clax the page frames, waits to frame, or lets frame
-  // it is named by its ID, after its title where this viewer lists it
-  // (`claxTitles`, `claxName`); under the rows, one line says who the
+  // it is named by its ID, after its title where this viewer reads it
+  // (`framedReader`, `claxTitles`, `claxName`); the row of the approved ones
+  // says which do not let the page show them (`closedNote`); under the rows, one line says who the
   // declaration's `frame.share` lets show this clax inside their pages,
   // with no control. Review's Approve sends the `pending` of this panel's
   // own read that its dialog opened with (ApprovalDialog), and of two
@@ -39,8 +40,8 @@
   import { CSP_HEADING, CSP_NOTE, SELF_NOTE } from "./content-security-policy-model";
   import ContentSecurityPolicySetting from "./ContentSecurityPolicySetting.svelte";
   import { setPermissionsOpener } from "./more-menu.svelte";
-  import { type ClaxTitles, claxTitles } from "../caps/approval";
-  import { type PermissionRow, type PermissionsView, claxIds, frameShareLine, permissionRows } from "./permissions-model";
+  import { type ClaxTitles, type FramedClaxen, claxTitles, framedReader } from "../caps/approval";
+  import { type PermissionRow, type PermissionsView, frameShareLine, framedIds, permissionRows, shareIds } from "./permissions-model";
   import { inertOutside, trapTab } from "./modal";
 
   let { ctl }: { ctl: ArtifactController } = $props();
@@ -52,6 +53,11 @@
   let answer = $state<PermissionsView | null>(null);
   let rows = $state<PermissionRow[]>([]);
   let titles = $state<ClaxTitles>(new Map());
+  // The claxen the page frames, each read once per opening of the panel
+  // and of its dialog.
+  let framed = $state.raw<FramedClaxen | undefined>();
+  // svelte-ignore state_referenced_locally
+  let readFramed = framedReader(ctl.id);
   const shareLine = $derived(answer ? frameShareLine(answer, titles) : null);
   let token = $state<string | null>(null);
   let working = $state<string | null>(null);
@@ -75,11 +81,11 @@
       // The answer and its rows are drawn together: never the answer
       // without its rows ("asks for nothing") while the grants are read.
       const a = { ...(await readJson<object>(res)), id: ctl.id } as PermissionsView;
-      const ids = claxIds(a);
-      const [comments, t] = await Promise.all([ctl.host?.grantState("comments") ?? null, ids.length ? claxTitles(ids) : new Map<string, string>()]);
+      const [comments, t, f] = await Promise.all([ctl.host?.grantState("comments") ?? null, claxTitles(shareIds(a)), readFramed(framedIds(a))]);
       if (ticket !== loads) return;
-      rows = permissionRows(a, comments ?? null, t);
-      titles = t;
+      rows = permissionRows(a, comments ?? null, f);
+      framed = f;
+      titles = new Map([...t, ...f.titles]);
       answer = a;
       error = null;
     } catch (e) {
@@ -95,6 +101,7 @@
     if (open) return;
     back.el = document.activeElement as HTMLElement | null;
     open = true;
+    readFramed = framedReader(ctl.id);
     void load();
     if (at === "policy") { await tick(); panel?.querySelector<HTMLElement>("button[name=content_security_policy]")?.focus(); }
   }
@@ -153,6 +160,8 @@
   function review() {
     ctl.showApproval();
     reviewing = true;
+    readFramed = framedReader(ctl.id);
+    void load();
   }
   const modal = (el: HTMLElement) => {
     const undo = inertOutside(el);
@@ -177,7 +186,8 @@
       <ul>
         {#each rows as r (r.key)}
           <li data-permission={r.key}>
-            <div class="what"><strong>{r.label}</strong><span>{r.state}</span></div>
+            <div class="what"><strong>{r.label}</strong><span>{r.state}</span>
+              {#if r.note}<span data-testid="frame-closed">{r.note.text} <code>{r.note.id}</code></span>{/if}</div>
             {#if r.state === "Waiting for approval"}
               <button type="button" onclick={review}>Review</button>
             {:else if canRevoke(r)}
@@ -201,7 +211,7 @@
     </div>
   </div>
   {#if reviewing && answer?.pending}
-    <ApprovalDialog pending={answer.pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown).then(load); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog pending={answer.pending} id={ctl.id} title={s.data?.artifact.title ?? ""} {framed} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown).then(load); }} onClose={() => { reviewing = false; }} />
   {/if}
 {/if}
 
@@ -213,6 +223,7 @@
   .perm-panel li { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .perm-panel .what { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
   .perm-panel .what span, .perm-panel .muted { color: var(--muted); }
+  .perm-panel code { color: var(--fg); user-select: all; }
   .perm-panel .err { color: var(--danger, inherit); font-size: 13px; }
   .perm-panel .foot { margin-top: 16px; display: flex; justify-content: flex-end; }
   .perm-panel .policy { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
