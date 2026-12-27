@@ -1044,7 +1044,10 @@ async fn a_members_account_folds_into_the_owners_when_its_login_is_designated() 
             _ => {}
         }
     }
-    assert!(access, "the former account's access was announced as changed");
+    assert!(
+        access,
+        "the former account's access was announced as changed"
+    );
     assert!(rows, "the clax it made takes its rows again");
 }
 
