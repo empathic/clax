@@ -1,0 +1,12 @@
+# What dev/bazel-wrapper (tools/bazel) gives Bazel after local-off.bazelrc
+# when a build has to do without the local stack and could have meant
+# nothing else (no config of the shared cache's or the workers' is within
+# its reach: a build that names those is theirs, and gets this not).
+#
+# Not as many actions at once as Bazel would run by itself: every other
+# Bazel on the machine is likely to be doing the same just then, and the
+# stack was there to keep them from it. `just setup` puts this file in
+# tools/barnburner/: as it is in a setup to be committed, and with
+# --uncommitted with the number from the user's settings
+# (BB_LOCAL_FALLBACK_JOBS: a sixth of the cores unless they say otherwise).
+build:local --jobs=2

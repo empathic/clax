@@ -1,0 +1,16 @@
+# What dev/bazel-wrapper (tools/bazel) gives Bazel as a last --bazelrc when
+# a build names the local stack (--config=local, or that as the default)
+# and is to do without it: the stack isn't installed, was stopped with
+# `just local-down`, isn't up in time or failed to start within the last
+# minute; it was turned off for the build (BB_LOCAL=off); or it is at
+# another address than the repository's configs say and the wrapper
+# couldn't write the file that tells Bazel where (otherwise it does that,
+# and the build goes through the stack). It takes the stack's address out
+# of the config, flag by flag as the last line of a config does, and what
+# is left of dev/bazelrc.snippet's "local" then changes nothing: the build
+# runs straight from Bazel.
+#
+# `just setup` puts it in tools/barnburner/ beside the configs, with
+# local-bound.bazelrc, which has such a build run only a few actions at
+# once.
+build:local --remote_executor=

@@ -109,4 +109,13 @@ build:ci --disk_cache=
 # fifteen (bazel/cargo.bzl): a test that hangs must not use up the job.
 test:ci --test_timeout=300
 
+# barnburner's shared Buildbarn cache and Linux workers: --config=cache,
+# --config=remote and --config=local, as in changeling. tools/barnburner/ is
+# barnburner's bazelrc and platforms, copied unchanged. Off by default: no
+# build uses them unless it names one, and CI never does. barnburner's
+# tools/bazel wrapper is left out so every bazel run is unchanged. A
+# machine's own ~/.config/barnburner/bazelrc (imported by ~/.bazelrc) sets
+# the address and instance.
+try-import %workspace%/tools/barnburner/bazelrc
+
 try-import %workspace%/user.bazelrc
