@@ -183,7 +183,7 @@ token never passes through you; for Claude Code, in the app's directory:
 
 ```
 claude mcp add --transport http --scope project clax {{origin}}/mcp \
-  --header "Authorization: Bearer ${CLAX_AGENT_TOKEN}"
+  --header 'Authorization: Bearer ${CLAX_AGENT_TOKEN}'
 ```
 
 (with `CLAX_AGENT_TOKEN` in their environment, not in `.mcp.json`). A
