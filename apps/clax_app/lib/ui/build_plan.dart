@@ -50,6 +50,11 @@ class WorkerBuildControl implements BuildControl {
   Future<void> resumeBuild(String appId) => worker.resumeBuild(appId);
 }
 
+/// The result of [BuildLink.addToPlan]: the saved [feature], and any error
+/// from resuming the build ([resumeError]), which leaves the feature in the
+/// plan so the caller can offer Resume without losing the saved item.
+typedef AddToPlanResult = ({PlanFeature feature, Object? resumeError});
+
 /// The plans and the builds, as the build view, the Working chip, the
 /// launcher and the inspector see them.
 class BuildLink {
@@ -61,8 +66,9 @@ class BuildLink {
   /// Adds [text] (a comment) as a feature at the end of app [aid]'s plan
   /// and takes its build up again, so the next continue run builds it.
   /// Throws when the feature could not be added; a build that cannot be
-  /// taken up again leaves the feature added (Resume build takes it up).
-  Future<PlanFeature> addToPlan(String aid, String text) async {
+  /// taken up again leaves the feature added and returns the error in
+  /// [AddToPlanResult.resumeError].
+  Future<AddToPlanResult> addToPlan(String aid, String text) async {
     final t = text.trim();
     final title = featureTitle(t);
     final f = await plans.addFeature(
@@ -70,12 +76,13 @@ class BuildLink {
       title: title,
       detail: title == t ? '' : t,
     );
+    Object? resumeError;
     try {
       await control.resumeBuild(aid);
-    } on Object {
-      // The feature is in the plan; the build is resumed later.
+    } on Object catch (e) {
+      resumeError = e;
     }
-    return f;
+    return (feature: f, resumeError: resumeError);
   }
 }
 
@@ -211,7 +218,9 @@ String buildHeadline(Plan? plan, BuildState? s) {
     BuildPhase.stopped => 'Build stopped',
     BuildPhase.failed => 'Build stopped: ${s?.reason ?? 'it failed'}',
     BuildPhase.capped => 'Build paused at its spending cap',
-    BuildPhase.done => 'Every feature is built',
+    BuildPhase.done when plan.todo.isEmpty => 'Every feature is built',
+    BuildPhase.done =>
+      plan.stopped ? 'Build stopped' : 'Up next: ${plan.todo.first.title}',
     _ when plan.stopped => 'Build stopped',
     _ when feature != null => 'Building: ${feature.title}',
     _ when plan.features.isEmpty => 'Planning the features…',
@@ -377,6 +386,7 @@ class BuildPlanPanel extends StatelessWidget {
     this.controller,
     this.onStop,
     this.onResume,
+    this.onFeatureAdded,
     this.handle = true,
   });
 
@@ -390,6 +400,10 @@ class BuildPlanPanel extends StatelessWidget {
   final VoidCallback? onStop;
   final VoidCallback? onResume;
 
+  /// Called after the person adds or restores a feature in the checklist
+  /// (for an existing app, resumes its build).
+  final Future<void> Function()? onFeatureAdded;
+
   /// Whether to draw a sheet's drag handle. On the Mac a
   /// [BuildPlanSheet]'s panel shows a disclosure button instead.
   final bool handle;
@@ -401,6 +415,7 @@ class BuildPlanPanel extends StatelessWidget {
     plans: plans,
     planKey: planKey,
     controller: controller,
+    onFeatureAdded: onFeatureAdded,
     header: _header(context),
   );
 
@@ -410,13 +425,16 @@ class BuildPlanPanel extends StatelessWidget {
     final p = plan;
     final s = state;
     final count = p == null ? null : planCount(p);
-    final going = buildGoing(s) || (s == null && p != null && !p.stopped);
+    final going =
+        buildGoing(s) ||
+        (s == null && p != null && !p.stopped && p.todo.isNotEmpty);
     final stopped =
         s?.phase == BuildPhase.stopped ||
         s?.phase == BuildPhase.failed ||
         s?.phase == BuildPhase.capped ||
         (s == null && (p?.stopped ?? false));
-    final Widget? action = switch ((going, stopped)) {
+    final resumable = stopped || (p != null && p.todo.isNotEmpty);
+    final Widget? action = switch ((going, resumable)) {
       (true, _) when onStop != null => ClaxButton(
         key: const ValueKey('build-stop'),
         label: 'Stop',
@@ -560,6 +578,7 @@ class PlanChecklist extends StatefulWidget {
     this.planKey,
     this.controller,
     this.header,
+    this.onFeatureAdded,
   });
 
   final Plan? plan;
@@ -568,6 +587,9 @@ class PlanChecklist extends StatefulWidget {
   final String? planKey;
   final ScrollController? controller;
   final Widget? header;
+
+  /// Called after adding a new feature or restoring a dropped feature.
+  final Future<void> Function()? onFeatureAdded;
 
   @override
   State<PlanChecklist> createState() => _PlanChecklistState();
@@ -618,6 +640,39 @@ class _PlanChecklistState extends State<PlanChecklist> {
     ];
   }
 
+  void _showErrorToast(String title, Object error) {
+    final why = logUserMessage('plan', error);
+    if (!mounted) return;
+    final raw = DeveloperScope.of(context) ? rawError(error) : null;
+    ClaxToast.show(
+      context,
+      title,
+      actionLabel: 'Details',
+      onAction: () => unawaited(
+        ClaxDialog.show(
+          context,
+          title: title,
+          body: [why, ?raw].join('\n\n'),
+          actions: const [
+            ClaxDialogAction('OK', kind: ClaxButtonKind.primary),
+          ],
+          defaultIndex: 0,
+          cancelIndex: 0,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _resumeAfterEdit(String failureTitle) async {
+    final onAdded = widget.onFeatureAdded;
+    if (onAdded == null) return;
+    try {
+      await onAdded();
+    } on Object catch (e) {
+      _showErrorToast(failureTitle, e);
+    }
+  }
+
   Future<void> _submit() async {
     final text = _add.text.trim();
     if (text.isEmpty) return;
@@ -630,30 +685,11 @@ class _PlanChecklistState extends State<PlanChecklist> {
       );
     } on Object catch (e) {
       // The field keeps the text, to add again.
-      final why = logUserMessage('plan', e);
-      if (mounted) {
-        final raw = DeveloperScope.of(context) ? rawError(e) : null;
-        ClaxToast.show(
-          context,
-          _couldNotAdd,
-          actionLabel: 'Details',
-          onAction: () => unawaited(
-            ClaxDialog.show(
-              context,
-              title: _couldNotAdd,
-              body: [why, ?raw].join('\n\n'),
-              actions: const [
-                ClaxDialogAction('OK', kind: ClaxButtonKind.primary),
-              ],
-              defaultIndex: 0,
-              cancelIndex: 0,
-            ),
-          ),
-        );
-      }
+      _showErrorToast(_couldNotAdd, e);
       return;
     }
     if (_add.text.trim() == text) _add.clear();
+    await _resumeAfterEdit(_couldNotStartAfterAdd);
   }
 
   void _drop(PlanFeature f) {
@@ -689,6 +725,7 @@ class _PlanChecklistState extends State<PlanChecklist> {
       FeatureStatus.todo,
       byPerson: true,
     );
+    await _resumeAfterEdit(_couldNotStartAfterRestore);
   }
 
   Future<void> _edit(PlanFeature f) async {
@@ -916,6 +953,10 @@ class _PlanChecklistState extends State<PlanChecklist> {
 }
 
 const _couldNotAdd = 'Couldn’t add it to the plan.';
+const _couldNotStartAfterAdd =
+    'Added to the plan, but couldn’t start the build.';
+const _couldNotStartAfterRestore =
+    'Restored to the plan, but couldn’t start the build.';
 
 class _EditFeatureDialog extends StatefulWidget {
   const _EditFeatureDialog({required this.feature});
@@ -1002,6 +1043,7 @@ Future<void> showBuildSheet(
       handle: false,
       onStop: () => unawaited(link.control.stopBuild(aid)),
       onResume: () => unawaited(link.control.resumeBuild(aid)),
+      onFeatureAdded: () => link.control.resumeBuild(aid),
     ),
   );
   if (side) {

@@ -40,6 +40,7 @@ class CommentBar extends StatelessWidget {
     required this.dictate,
     required this.onVoice,
     required this.onClose,
+    this.onHome,
     this.waiting = false,
   });
 
@@ -51,6 +52,9 @@ class CommentBar extends StatelessWidget {
   final bool dictate;
   final VoidCallback onVoice;
   final VoidCallback onClose;
+
+  /// Returns straight to Home; null omits the Home button.
+  final VoidCallback? onHome;
 
   /// Whether the page is slow to take comment mode (the shell's
   /// `pageWait`): the instruction says [waitingHint] meanwhile.
@@ -132,6 +136,14 @@ class CommentBar extends StatelessWidget {
             onPressed: onWholeApp,
             icon: const Icon(Icons.chat_bubble_outline),
           );
+    final home = onHome == null
+        ? null
+        : IconButton(
+            key: const ValueKey('comment-home'),
+            tooltip: 'Home',
+            onPressed: onHome,
+            icon: const Icon(Icons.home_outlined),
+          );
     final voice = IconButton(
       key: const ValueKey('comment-voice'),
       tooltip: dictate ? 'Stop dictating comments' : 'Dictate comments',
@@ -183,7 +195,10 @@ class CommentBar extends StatelessWidget {
               1,
               wide ? 2 : 4,
             );
-            final row = box.maxWidth - _left - _right - _gap;
+            final hasHome = home != null;
+            final leftPad = hasHome ? _right : _left;
+            final row = box.maxWidth - leftPad - _right - _gap;
+            final fixed = (hasHome ? 3 : 2) * _target;
             final wholeW = math.max(64.0, m.whole + _button) + 2;
             final threadsW = math.max(_target, m.threads + _text) + 2;
             // The richest row whose instruction keeps its words.
@@ -197,6 +212,7 @@ class CommentBar extends StatelessWidget {
             var lines = most;
             var way = ways.last;
             var short = false;
+            var fitsRow = false;
             search:
             for (final brief in [false, true]) {
               for (final l in {math.min(3, most), most}) {
@@ -206,20 +222,55 @@ class CommentBar extends StatelessWidget {
                       (w.touch ? _touch : 0) -
                       (w.whole ? wholeW : _target) -
                       (w.threads ? threadsW : _target) -
-                      2 * _target;
+                      fixed;
                   if (m.fits(room, l, [brief ? shortHint : hint, waitingHint])) {
                     (lines, way, short) = (l, w, brief);
+                    fitsRow = true;
                     break search;
                   }
                 }
               }
             }
+            if (!fitsRow && !wide && hasHome) {
+              // At very narrow widths with larger text scales (e.g. 320 dp
+              // at 1.3×), stack the 1-line instruction above the 48 dp icon
+              // row inside the 88 dp narrow bar so nothing clips or overlaps.
+              final stackedWidth = box.maxWidth - _left - _left;
+              final stackedShort = !m.fits(stackedWidth, 1, [hint, waitingHint]);
+              return SizedBox(
+                height: barHeight,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: _left),
+                      child: instruction(1, short: stackedShort),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: _right),
+                      child: Row(
+                        children: [
+                          home,
+                          const Spacer(),
+                          whole(labelled: false),
+                          threadsButton(labelled: false),
+                          voice,
+                          close,
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
             return SizedBox(
               height: barHeight,
               child: Padding(
-                padding: const EdgeInsets.only(left: _left, right: _right),
+                padding: EdgeInsets.only(left: leftPad, right: _right),
                 child: Row(
                   children: [
+                    ?home,
                     if (way.touch) ...[touch, const SizedBox(width: 8)],
                     Expanded(child: instruction(lines, short: short)),
                     const SizedBox(width: _gap),

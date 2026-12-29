@@ -458,6 +458,51 @@ describe("app mode's host", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(posted.length).toBe(sent);
   });
 
+  it("history: normalizes bare # to empty and collapses consecutive query-only hash updates in place", async () => {
+    const { frame, host } = await appView();
+    const win = frame.contentWindow!;
+    hello(frame, 1);
+    const posted = framePosts(frame);
+
+    // Bare "#" normalizes to "" — no duplicate entry.
+    fromFrame(win, { type: "clax:hash", hash: "#" });
+    await settle();
+    expect(ofType("history")).toEqual([{ type: "history", back: false }]);
+
+    // Navigating from base path to base+query adds one entry so Back returns to base.
+    fromFrame(win, { type: "clax:hash", hash: "#/list" });
+    fromFrame(win, { type: "clax:hash", hash: "#/list?q=a" });
+    // Typing query updates collapses in place without bloating trail.
+    fromFrame(win, { type: "clax:hash", hash: "#/list?q=ab" });
+    fromFrame(win, { type: "clax:hash", hash: "#/list?q=abc" });
+    await settle();
+    expect(ofType("history").at(-1)).toEqual({ type: "history", back: true });
+
+    // One Back returns straight to "#/list", skipping "?q=ab" and "?q=a".
+    host.back();
+    expect(posted.filter(m => m.type === "clax:hash").at(-1)).toEqual({ type: "clax:hash", hash: "#/list" });
+    fromFrame(win, { type: "clax:hash", hash: "#/list" });
+
+    // Next Back returns to "".
+    host.back();
+    expect(posted.filter(m => m.type === "clax:hash").at(-1)).toEqual({ type: "clax:hash", hash: "" });
+    expect(ofType("history").at(-1)).toEqual({ type: "history", back: false });
+  });
+
+  it("history: consecutive query-only updates after initial load collapse to a single back step", async () => {
+    const { frame, host } = await appView();
+    const win = frame.contentWindow!;
+    hello(frame, 1);
+    fromFrame(win, { type: "clax:hash", hash: "#/search?q=a" });
+    fromFrame(win, { type: "clax:hash", hash: "#/search?q=ab" });
+    fromFrame(win, { type: "clax:hash", hash: "#/search?q=abc" });
+    await settle();
+    expect(ofType("history").at(-1)).toEqual({ type: "history", back: true });
+    // Only one step back to "" (initial load).
+    host.back();
+    expect(ofType("history").at(-1)).toEqual({ type: "history", back: false });
+  });
+
   it("history: the page's reports of back()'s moves are no entries when a later back() overtakes them", async () => {
     const { frame, host } = await appView();
     hello(frame, 1);

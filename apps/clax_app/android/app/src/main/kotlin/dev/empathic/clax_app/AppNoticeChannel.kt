@@ -21,7 +21,7 @@ import io.flutter.plugin.common.MethodChannel
  * while an app is open in Clax, so the person reaches Comment and Threads
  * from the notification shade instead of a control drawn over the app.
  *
- * - `show` {artifact, title} posts it on the low-importance "open_app"
+ * - `show` {artifact, title, home} posts it on the low-importance "open_app"
  *   channel (no sound, no vibration, no heads-up), replacing the last one;
  *   `clear` removes it.
  * - `allowed` answers whether it can be seen: notifications are enabled for
@@ -29,11 +29,12 @@ import io.flutter.plugin.common.MethodChannel
  *   turned off.
  * - `launchTap` answers, once, the tap that launched the activity.
  *
- * Its body and its "Comment" and "Threads" actions are explicit, immutable
- * activity intents to [MainActivity] (single top) carrying [EXTRA_ARTIFACT]
- * and [EXTRA_ACTION]; a tap while the activity runs reaches [onNewIntent],
- * which calls `tapped` {artifact, action}. Each has its own intent action
- * ([ACTION_OPEN], [ACTION_COMMENT], [ACTION_THREADS]), so none matches
+ * Its body and its "Comment", "Threads" and (when `home` is true) "Home"
+ * actions are explicit, immutable activity intents to [MainActivity]
+ * (single top) carrying [EXTRA_ARTIFACT] and [EXTRA_ACTION]; a tap while
+ * the activity runs reaches [onNewIntent], which calls `tapped`
+ * {artifact, action}. Each has its own intent action ([ACTION_OPEN],
+ * [ACTION_COMMENT], [ACTION_THREADS], [ACTION_HOME]), so none matches
  * another notification's PendingIntent.
  *
  * Swiping the notice away (Android 14 and later allow it for an ongoing
@@ -76,7 +77,12 @@ class AppNoticeChannel(private val activity: Activity, messenger: BinaryMessenge
                     result.error("bad_artifact", "show needs an artifact", null)
                     return
                 }
-                show(activity, aid, call.argument<String>("title") ?: "Your app")
+                show(
+                    activity,
+                    aid,
+                    call.argument<String>("title") ?: "Your app",
+                    home = call.argument<Boolean>("home") ?: true,
+                )
                 result.success(null)
             }
             "clear" -> {
@@ -117,9 +123,10 @@ class AppNoticeChannel(private val activity: Activity, messenger: BinaryMessenge
         const val ACTION_OPEN = "dev.empathic.clax.notice.OPEN"
         const val ACTION_COMMENT = "dev.empathic.clax.notice.COMMENT"
         const val ACTION_THREADS = "dev.empathic.clax.notice.THREADS"
+        const val ACTION_HOME = "dev.empathic.clax.notice.HOME"
         const val ACTION_DISMISSED = "dev.empathic.clax.notice.DISMISSED"
-        private val ACTIONS = listOf("open", "comment", "threads")
-        private val INTENT_ACTIONS = listOf(ACTION_OPEN, ACTION_COMMENT, ACTION_THREADS)
+        private val ACTIONS = listOf("open", "comment", "threads", "home")
+        private val INTENT_ACTIONS = listOf(ACTION_OPEN, ACTION_COMMENT, ACTION_THREADS, ACTION_HOME)
 
         private fun tapOf(intent: Intent?): Map<String, String>? {
             val aid = intent?.getStringExtra(EXTRA_ARTIFACT) ?: return null
@@ -135,7 +142,7 @@ class AppNoticeChannel(private val activity: Activity, messenger: BinaryMessenge
         private fun ensureChannel(nm: NotificationManager) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Open app", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shown while an app is open, with Comment and Threads"
+                    description = "Shown while an app is open, with Comment, Threads and Home"
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
@@ -178,14 +185,17 @@ class AppNoticeChannel(private val activity: Activity, messenger: BinaryMessenge
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-        fun show(context: Context, artifact: String, title: String) {
+        fun show(context: Context, artifact: String, title: String, home: Boolean = true) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             ensureChannel(nm)
             val icon = Icon.createWithResource(context, R.drawable.ic_stat_clax)
-            val n = Notification.Builder(context, CHANNEL)
+            val builder = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_clax)
                 .setContentTitle(title)
-                .setContentText("Comment on it, or see its threads")
+                .setContentText(
+                    if (home) "Comment, threads, or go home"
+                    else "Comment on it, or see its threads",
+                )
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
@@ -194,7 +204,10 @@ class AppNoticeChannel(private val activity: Activity, messenger: BinaryMessenge
                 .setDeleteIntent(dismissed(context, artifact))
                 .addAction(Notification.Action.Builder(icon, "Comment", tap(context, artifact, "comment")).build())
                 .addAction(Notification.Action.Builder(icon, "Threads", tap(context, artifact, "threads")).build())
-                .build()
+            if (home) {
+                builder.addAction(Notification.Action.Builder(icon, "Home", tap(context, artifact, "home")).build())
+            }
+            val n = builder.build()
             try {
                 nm.notify(NOTIFICATION, n)
             } catch (e: SecurityException) {

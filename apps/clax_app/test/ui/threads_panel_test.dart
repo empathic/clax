@@ -280,4 +280,118 @@ void main() {
     final verb = defaultTargetPlatform == TargetPlatform.macOS ? 'Click' : 'Tap';
     expect(find.text('$verb anything in the app to comment on it.'), findsOneWidget);
   });
+
+  group('Plan tab and Home button', () {
+    testWidgets('renders 3 tabs when plan is provided, shows progress and '
+        'active dot, switches to Plan, and falls back when plan becomes null', (
+      tester,
+    ) async {
+      var tab = PanelTab.threads;
+      var wentHome = false;
+      Widget? planWidget = const Center(child: Text('Live plan checklist'));
+
+      Future<void> pump(StateSetter? refresh) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(412, 800);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: claxTheme(Brightness.light, TargetPlatform.android),
+            home: StatefulBuilder(
+              builder: (context, setState) => Scaffold(
+                body: AppPanel(
+                  wide: false,
+                  tab: tab,
+                  onTab: (t) => setState(() => tab = t),
+                  onClose: () {},
+                  onHome: () => wentHome = true,
+                  threads: const [],
+                  onThread: (_) {},
+                  onResend: (_) {},
+                  versions: const Center(child: Text('Versions body')),
+                  plan: planWidget,
+                  planLabel: 'Plan 2/5',
+                  planActive: true,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await pump(null);
+      expect(find.text('Plan 2/5'), findsOneWidget);
+      expect(find.byKey(const ValueKey('panel-plan-dot')), findsOneWidget);
+      expect(find.byKey(const ValueKey('panel-home')), findsOneWidget);
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+
+      await tester.tap(find.text('Plan 2/5'));
+      await tester.pump();
+      expect(tab, PanelTab.plan);
+      expect(find.text('Live plan checklist'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('panel-home')));
+      expect(wentHome, isTrue);
+
+      // Plan removed while on Plan tab -> safely falls back to Threads.
+      planWidget = null;
+      await pump(null);
+      expect(find.text('Live plan checklist'), findsNothing);
+      expect(find.byKey(const ValueKey('panel-plan-dot')), findsNothing);
+    });
+
+    for (final width in [280.0, 320.0, 360.0, 412.0]) {
+      for (final scale in [1.0, 1.3]) {
+        testWidgets(
+          '3 tabs + Home fit without overflow at $width dp and scale $scale',
+          (tester) async {
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = Size(width, 800);
+            addTearDown(tester.view.reset);
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: claxTheme(Brightness.light, TargetPlatform.android),
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: child!,
+                ),
+                home: Scaffold(
+                  body: Align(
+                    alignment: Alignment.centerRight,
+                    child: SizedBox(
+                      width: width,
+                      child: AppPanel(
+                        wide: width <= 320,
+                        tab: PanelTab.plan,
+                        onTab: (_) {},
+                        onClose: () {},
+                        onHome: () {},
+                        threads: const [],
+                        onThread: (_) {},
+                        onResend: (_) {},
+                        versions: const SizedBox(),
+                        plan: const SizedBox(),
+                        planLabel: 'Plan 2/5',
+                        planActive: true,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+            expect(find.byKey(const ValueKey('panel-home')), findsOneWidget);
+            if (width >= 340) {
+              expect(find.text('Plan 2/5'), findsOneWidget);
+            } else {
+              expect(find.text('Plan'), findsOneWidget);
+            }
+          },
+        );
+      }
+    }
+  });
 }

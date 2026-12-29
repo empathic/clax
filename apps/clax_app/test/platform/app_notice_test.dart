@@ -28,18 +28,32 @@ void main() {
     test('sends each call with its arguments', () async {
       final n = ChannelAppNotice();
       await n.show('a1', 'Runs');
+      await n.show('a2', 'Home', home: false);
       expect(await n.allowed(), isTrue);
       await n.clear();
       expect(await n.launchTap(), const AppNoticeTap('a7', AppAction.threads));
       expect(
         [for (final c in calls) '${c.method} ${c.arguments}'],
         [
-          'show {artifact: a1, title: Runs}',
+          'show {artifact: a1, title: Runs, home: true}',
+          'show {artifact: a2, title: Home, home: false}',
           'allowed null',
           'clear null',
           'launchTap null',
         ],
       );
+    });
+
+    test('launchTap parses AppAction.home', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return switch (call.method) {
+          'launchTap' => {'artifact': 'a7', 'action': 'home'},
+          _ => null,
+        };
+      });
+      final n = ChannelAppNotice();
+      expect(await n.launchTap(), const AppNoticeTap('a7', AppAction.home));
     });
 
     Future<void> platformSays(MethodCall call) =>
@@ -55,7 +69,7 @@ void main() {
         final n = ChannelAppNotice();
         final got = <AppNoticeTap>[];
         final sub = n.taps.listen(got.add);
-        for (final action in ['open', 'comment', 'threads', 'dance']) {
+        for (final action in ['open', 'comment', 'threads', 'home', 'dance']) {
           await platformSays(
             MethodCall('tapped', {'artifact': 'a9', 'action': action}),
           );
@@ -76,6 +90,7 @@ void main() {
           AppNoticeTap('a9', AppAction.open),
           AppNoticeTap('a9', AppAction.comment),
           AppNoticeTap('a9', AppAction.threads),
+          AppNoticeTap('a9', AppAction.home),
         ]);
         await sub.cancel();
       },

@@ -317,6 +317,10 @@ class FeedbackWorker {
   /// The cancel of each app's going continue run.
   final _buildCancels = <String, Completer<void>>{};
 
+  /// Apps that received a [startBuild] while an un-cancelled build was
+  /// finishing; re-evaluated with [_maybeBuild] when that run ends.
+  final _recheckBuild = <String>{};
+
   /// The cancel of each app's going change job.
   final _changeCancels = <String, Completer<void>>{};
 
@@ -346,14 +350,19 @@ class FeedbackWorker {
 
   /// Queues a continue run of [appId]'s build (after its first run, or
   /// when a plan gains features). Nothing happens when one is already
-  /// queued or running. Not started, the worker queues it at its next
+  /// queued. If an un-cancelled build is currently running, it is marked to
+  /// re-check its plan on exit; if the running build has already been
+  /// cancelled and is winding down, the new build is queued to run once
+  /// teardown finishes. Not started, the worker queues it at its next
   /// recovery instead.
   void startBuild(String appId) {
-    if (_buildCancels.containsKey(appId) ||
-        _queue.any((j) => j.build && j.artifactId == appId)) {
+    if (_queue.any((j) => j.build && j.artifactId == appId)) return;
+    if (!_started) return;
+    final running = _buildCancels[appId];
+    if (running != null && !running.isCompleted) {
+      _recheckBuild.add(appId);
       return;
     }
-    if (!_started) return;
     _queue.add(_Job(appId, build: true));
     _setBuild(
       BuildState(
@@ -370,6 +379,7 @@ class FeedbackWorker {
   /// one cancelled (it publishes nothing), and the plan is marked stopped,
   /// so no recovery starts it again.
   Future<void> stopBuild(String appId) async {
+    _recheckBuild.remove(appId);
     _queue.removeWhere((j) => j.build && j.artifactId == appId);
     final plan = await _quietPlan(() => _loop.plans.setStopped(appId, true));
     if (_buildCancels[appId] case final c? when !c.isCompleted) c.complete();
@@ -587,18 +597,17 @@ class FeedbackWorker {
       return;
     }
     final cancel = _buildCancels[aid] = Completer<void>();
-    _setBuild(
-      BuildState(
-        aid,
-        BuildPhase.running,
-        featureId: next.id,
-        spentUsd: before.spentUsd,
-        version: last,
-      ),
-    );
-    final ChangeOutcome outcome;
     try {
-      outcome = await _loop.continueBuild(
+      _setBuild(
+        BuildState(
+          aid,
+          BuildPhase.running,
+          featureId: next.id,
+          spentUsd: before.spentUsd,
+          version: last,
+        ),
+      );
+      final outcome = await _loop.continueBuild(
         aid,
         cancelled: Future.any([_stop.future, cancel.future]),
         onProgress: (p) => _setBuild(
@@ -612,86 +621,106 @@ class FeedbackWorker {
           ),
         ),
       );
-    } finally {
-      _buildCancels.remove(aid);
-    }
-    final Plan? after;
-    try {
-      after = await _loop.plans.get(aid);
-    } on Object catch (e) {
-      _log('the plan of $aid is unavailable: $e');
-      _setBuild(
-        BuildState(
-          aid,
-          BuildPhase.failed,
-          spentUsd: before.spentUsd,
-          version: switch (outcome) {
-            ChangeLanded(:final version) => version,
-            _ => last,
-          },
-          reason: 'The plan could not be read',
-        ),
+      final Plan? after;
+      try {
+        after = await _loop.plans.get(aid);
+      } on Object catch (e) {
+        _log('the plan of $aid is unavailable: $e');
+        if (!cancel.isCompleted) {
+          _setBuild(
+            BuildState(
+              aid,
+              BuildPhase.failed,
+              spentUsd: before.spentUsd,
+              version: switch (outcome) {
+                ChangeLanded(:final version) => version,
+                _ => last,
+              },
+              reason: 'The plan could not be read',
+            ),
+          );
+        }
+        return;
+      }
+      final spent = after?.spentUsd ?? before.spentUsd;
+      final version = switch (outcome) {
+        ChangeLanded(:final version) => version,
+        _ => last,
+      };
+      BuildState state(BuildPhase phase, {String? reason}) => BuildState(
+        aid,
+        phase,
+        spentUsd: spent,
+        version: version,
+        reason: reason,
       );
-      return;
-    }
-    final spent = after?.spentUsd ?? before.spentUsd;
-    final version = switch (outcome) {
-      ChangeLanded(:final version) => version,
-      _ => last,
-    };
-    BuildState state(BuildPhase phase, {String? reason}) => BuildState(
-      aid,
-      phase,
-      spentUsd: spent,
-      version: version,
-      reason: reason,
-    );
-    Future<void> fail(String reason) async {
-      await _quietPlan(() => _loop.plans.setStopped(aid, true));
-      _setBuild(state(BuildPhase.failed, reason: reason));
-    }
+      Future<void> fail(String reason) async {
+        await _quietPlan(() => _loop.plans.setStopped(aid, true));
+        _setBuild(state(BuildPhase.failed, reason: reason));
+      }
 
-    switch (outcome) {
-      case ChangeCancelled():
-        // Stopped by the person (already said), or by the worker's stop:
-        // the next start's recovery takes it up again.
-        if (!cancel.isCompleted) _setBuild(state(BuildPhase.queued));
+      switch (outcome) {
+        case ChangeCancelled():
+          // Stopped by the person (already said), or by the worker's stop:
+          // the next start's recovery takes it up again.
+          if (!cancel.isCompleted) _setBuild(state(BuildPhase.queued));
+          return;
+        case ChangeInterrupted():
+          if (cancel.isCompleted) return;
+          _setBuild(state(BuildPhase.queued));
+          // Once more at once; after that the next registration's recovery
+          // takes it up, so a dead daemon is not polled in a loop.
+          if (_interruptedBuilds.add(aid)) {
+            if (identical(_buildCancels[aid], cancel)) {
+              _buildCancels.remove(aid);
+            }
+            startBuild(aid);
+          }
+          return;
+        case ChangeDropped():
+          await _quietPlan(() async {
+            await _loop.plans.remove(aid);
+            return null;
+          });
+          _setBuild(state(BuildPhase.failed, reason: 'The app is gone'));
+          return;
+        case ChangeFailed(:final reason):
+          if (!cancel.isCompleted) await fail(reason);
+          return;
+        case ChangeLanded() || ChangeAnswered():
+          break;
+      }
+      if (cancel.isCompleted || after == null) return;
+      if (after.stopped) {
+        _setBuild(state(BuildPhase.stopped));
         return;
-      case ChangeInterrupted():
-        _setBuild(state(BuildPhase.queued));
-        // Once more at once; after that the next registration's recovery
-        // takes it up, so a dead daemon is not polled in a loop.
-        if (_interruptedBuilds.add(aid)) startBuild(aid);
-        return;
-      case ChangeDropped():
-        await _quietPlan(() async {
-          await _loop.plans.remove(aid);
-          return null;
-        });
-        _setBuild(state(BuildPhase.failed, reason: 'The app is gone'));
-        return;
-      case ChangeFailed(:final reason):
-        await fail(reason);
-        return;
-      case ChangeLanded() || ChangeAnswered():
-        break;
-    }
-    if (after == null) return;
-    int settled(Plan p) => p.features
-        .where(
-          (f) =>
-              f.status == FeatureStatus.done ||
-              f.status == FeatureStatus.dropped,
-        )
-        .length;
-    if (after.todo.isEmpty) {
-      _setBuild(state(BuildPhase.done));
-    } else if (spent >= buildCapUsd) {
-      _setBuild(state(BuildPhase.capped));
-    } else if (settled(after) <= settled(before)) {
-      await fail('The last run finished no feature');
-    } else {
-      startBuild(aid);
+      }
+      int settled(Plan p) => p.features
+          .where(
+            (f) =>
+                f.status == FeatureStatus.done ||
+                f.status == FeatureStatus.dropped,
+          )
+          .length;
+      if (after.todo.isEmpty) {
+        _setBuild(state(BuildPhase.done));
+      } else if (spent >= buildCapUsd) {
+        _setBuild(state(BuildPhase.capped));
+      } else if (settled(after) <= settled(before)) {
+        await fail('The last run finished no feature');
+      } else {
+        if (identical(_buildCancels[aid], cancel)) {
+          _buildCancels.remove(aid);
+        }
+        startBuild(aid);
+      }
+    } finally {
+      if (identical(_buildCancels[aid], cancel)) {
+        _buildCancels.remove(aid);
+      }
+      if (_recheckBuild.remove(aid) && _started) {
+        await _maybeBuild(aid);
+      }
     }
   }
 
@@ -763,6 +792,7 @@ class FeedbackWorker {
     if (!_started) return;
     _started = false;
     _queue.clear();
+    _recheckBuild.clear();
     if (!_stop.isCompleted) _stop.complete();
     await Future.wait(_active.values.toList());
   }
@@ -1031,6 +1061,7 @@ class FeedbackWorker {
       // Comments a kept change answered run on from it, however they were
       // queued (a late answer to its question included).
       final keepGoing = job.keepGoing || await _keptCovers(aid, items);
+      final beforeRev = (await _quietPlan(() => _loop.plans.get(aid)))?.revision;
       _answering.addAll(late.questions);
       final ChangeOutcome outcome;
       try {
@@ -1052,9 +1083,16 @@ class FeedbackWorker {
       }
       // A change that planned what is left before it stopped at a limit
       // (plannedStopReply) ends answered or landed, so the build takes it
-      // up; a failed change starts no build.
+      // up. A run that persisted plan updates and then failed without an
+      // explicit give_up also resumes the build; an explicit give_up starts
+      // none.
       if (outcome is ChangeLanded || outcome is ChangeAnswered) {
         await _maybeBuild(aid);
+      } else if (outcome case ChangeFailed(gaveUp: false)) {
+        final after = await _quietPlan(() => _loop.plans.get(aid));
+        if (after != null && after.revision != beforeRev) {
+          await _maybeBuild(aid);
+        }
       }
     } finally {
       _running.removeAll(threads);

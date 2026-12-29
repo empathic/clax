@@ -1,4 +1,5 @@
 import 'package:clax_app/agent/failure.dart';
+import 'package:clax_app/clax/models.dart';
 import 'package:clax_app/ui/kit/verbs.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -180,6 +181,55 @@ void main() {
       expect(
         keepGoingIn(keepGoingIn(stored, ClaxVerbs.mouse), ClaxVerbs.touch),
         stored,
+      );
+    });
+  });
+
+  group('plannedStopReply detection', () {
+    ThreadComment comment({
+      required String body,
+      String authorKind = 'agent',
+      String? viaHarness = appHarness,
+    }) => ThreadComment(
+      id: 'c1',
+      authorKind: authorKind,
+      authorName: authorKind == 'agent' ? 'Clax' : 'You',
+      body: body,
+      viaHarness: viaHarness,
+      createdAt: '2026-10-12T09:00:00Z',
+    );
+
+    test('offersPlan and isPlannedStopReply match plannedStopReply '
+        '(landed true and false)', () {
+      for (final landed in [false, true]) {
+        final body = plannedStopReply(
+          '10 turns',
+          landed: landed,
+          progress: progress,
+        );
+        expect(offersPlan(body), isTrue);
+        expect(isPlannedStopReply(comment(body: body)), isTrue);
+      }
+    });
+
+    test('rejects non-app harness, viewer comments, and ordinary replies', () {
+      final planned = plannedStopReply('10 turns', progress: progress);
+      expect(
+        isPlannedStopReply(comment(body: planned, authorKind: 'viewer')),
+        isFalse,
+      );
+      expect(
+        isPlannedStopReply(comment(body: planned, viaHarness: 'claude-code')),
+        isFalse,
+      );
+      expect(
+        isPlannedStopReply(comment(body: planned, viaHarness: null)),
+        isFalse,
+      );
+      expect(offersPlan('Done: updated the header.'), isFalse);
+      expect(
+        isPlannedStopReply(comment(body: 'Done: updated the header.')),
+        isFalse,
       );
     });
   });

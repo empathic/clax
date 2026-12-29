@@ -593,4 +593,23 @@ void main() {
     escapeOrBack(() => backs++);
     expect(backs, 1);
   }, variant: _mac);
+
+  testWidgets('goHome overrides ClaxCommand.home in ClaxMenuBar', (
+    tester,
+  ) async {
+    var wentHome = 0;
+    final comments = CommentsCommand();
+    addTearDown(comments.dispose);
+    await tester.pumpWidget(
+      ClaxMenuBar(
+        comments: comments,
+        goHome: () => wentHome++,
+        child: const MaterialApp(home: Scaffold(body: Text('split'))),
+      ),
+    );
+    await tester.pump();
+    expect(enabled(ClaxCommand.home), isTrue);
+    await choose(tester, ClaxCommand.home);
+    expect(wentHome, 1);
+  }, variant: _mac);
 }

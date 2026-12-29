@@ -1,6 +1,11 @@
+import 'dart:async';
+
 import 'package:clax_app/agent/failure.dart';
+import 'package:clax_app/agent/plan.dart';
+import 'package:clax_app/agent/worker.dart';
 import 'package:clax_app/clax/api.dart';
 import 'package:clax_app/clax/fake_api.dart';
+import 'package:clax_app/ui/build_plan.dart';
 import 'package:clax_app/ui/developer.dart';
 import 'package:clax_app/ui/kit/kit.dart';
 import 'package:clax_app/ui/theme.dart';
@@ -57,6 +62,9 @@ void main() {
     bool Function(String tid)? isStopped,
     bool developer = false,
     TargetPlatform? platform,
+    BuildLink? build,
+    VoidCallback? onViewPlan,
+    VoidCallback? onOpenApp,
   }) async {
     final dev = ValueNotifier(developer);
     addTearDown(dev.dispose);
@@ -85,6 +93,9 @@ void main() {
           onCancel: onCancel,
           onTryNow: onTryNow,
           isStopped: isStopped,
+          build: build,
+          onViewPlan: onViewPlan,
+          onOpenApp: onOpenApp,
         ),
       ),
     );
@@ -1182,6 +1193,126 @@ void main() {
     await tester.pump();
     expect(find.text('Clax is working on it'), findsOneWidget);
   });
+
+  group('plan affordances', () {
+    testWidgets('hides Plan action and banner when no plan exists; appears '
+        'reactively when a plan is populated', (tester) async {
+      final rig = await _seeded();
+      final item = rig.api.sendComment(rig.aid, 'Add weekly charts');
+      await rig.api.replyAsAgent(
+        rig.aid,
+        item.threadId,
+        plannedStopReply(
+          '10 turns',
+          progress: const LimitProgress(stops: 2, spentUsd: 1.5),
+        ),
+      );
+      final plans = PlanStore();
+      final control = _FakeBuildControl();
+      addTearDown(control.close);
+      final link = BuildLink(plans: plans, control: control);
+
+      await pumpDetail(tester, rig, item.threadId, build: link);
+      expect(find.byKey(const ValueKey('thread-view-plan')), findsNothing);
+      expect(find.byKey(const ValueKey('thread-plan-banner')), findsNothing);
+
+      // Populate plan while ThreadDetail is open.
+      await plans.set(rig.aid, const [
+        PlanFeature(id: 'f1', title: 'Base', status: FeatureStatus.done),
+        PlanFeature(id: 'f2', title: 'Weekly charts'),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('thread-view-plan')), findsOneWidget);
+      expect(find.byKey(const ValueKey('thread-plan-banner')), findsOneWidget);
+      expect(find.text('Plan · 1 of 2 done'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('thread-view-plan-banner')),
+        findsOneWidget,
+      );
+
+      // Tapping View plan opens the build sheet.
+      await tester.tap(find.byKey(const ValueKey('thread-view-plan-banner')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('build-sheet')), findsOneWidget);
+    });
+
+    testWidgets('shows banner for plannedStopReply even after plan finishes, '
+        'and opens plan from bar action', (tester) async {
+      final rig = await _seeded();
+      final item = rig.api.sendComment(rig.aid, 'Add weekly charts');
+      await rig.api.replyAsAgent(
+        rig.aid,
+        item.threadId,
+        plannedStopReply(
+          '10 turns',
+          landed: true,
+          progress: const LimitProgress(stops: 2, spentUsd: 1.5),
+        ),
+      );
+      final plans = PlanStore();
+      await plans.set(rig.aid, const [
+        PlanFeature(id: 'f1', title: 'Weekly charts', status: FeatureStatus.done),
+      ]);
+      final control = _FakeBuildControl();
+      addTearDown(control.close);
+      final link = BuildLink(plans: plans, control: control);
+
+      await pumpDetail(tester, rig, item.threadId, build: link);
+      expect(find.byKey(const ValueKey('thread-view-plan')), findsOneWidget);
+      expect(find.byKey(const ValueKey('thread-plan-banner')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('thread-view-plan')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('build-sheet')), findsOneWidget);
+    });
+
+    testWidgets('uses compact IconButton on narrow Inbox thread with Open app',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rig = await _seeded();
+      final item = rig.api.sendComment(rig.aid, 'Add stats');
+      final plans = PlanStore();
+      await plans.set(rig.aid, const [PlanFeature(id: 'f1', title: 'Stats')]);
+      final control = _FakeBuildControl();
+      addTearDown(control.close);
+      final link = BuildLink(plans: plans, control: control);
+      var opened = false;
+
+      await pumpDetail(
+        tester,
+        rig,
+        item.threadId,
+        build: link,
+        onOpenApp: () {},
+        onViewPlan: () => opened = true,
+      );
+      final action = find.byKey(const ValueKey('thread-view-plan'));
+      expect(tester.widget(action), isA<IconButton>());
+      await tester.tap(action);
+      expect(opened, isTrue);
+    });
+  });
+}
+
+class _FakeBuildControl implements BuildControl {
+  final _builds = StreamController<BuildState>.broadcast();
+  final _states = <String, BuildState>{};
+
+  @override
+  Stream<BuildState> get builds => _builds.stream;
+
+  @override
+  BuildState? buildOf(String appId) => _states[appId];
+
+  @override
+  Future<void> stopBuild(String appId) async {}
+
+  @override
+  Future<void> resumeBuild(String appId) async {}
+
+  void close() => unawaited(_builds.close());
 }
 
 /// A fake whose next thread read, once [stale] is set, lacks each thread's

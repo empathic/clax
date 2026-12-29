@@ -300,5 +300,132 @@ void main() {
         expect(tester.takeException(), isNull);
       }, skip: _fonts == null);
     }
+
+    for (final (width, scale) in [
+      (320.0, 1.0),
+      (320.0, 1.3),
+      (340.0, 1.0),
+      (340.0, 1.3),
+      (390.0, 1.0),
+      (390.0, 1.3),
+      (1100.0, 1.0),
+      (1100.0, 1.3),
+    ]) {
+      testWidgets('with Home at $width dp and text scale $scale', (
+        tester,
+      ) async {
+        var wentHome = false;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 700);
+        tester.view.padding = const FakeViewPadding(bottom: 34);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: claxTheme(Brightness.light, defaultTargetPlatform).copyWith(
+              textTheme: claxTheme(Brightness.light, defaultTargetPlatform)
+                  .textTheme
+                  .apply(fontFamily: 'Roboto'),
+            ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: Scaffold(
+              bottomNavigationBar: CommentBar(
+                threadCount: 12,
+                onHome: () => wentHome = true,
+                onWholeApp: () {},
+                onThreads: () {},
+                dictate: false,
+                onVoice: () {},
+                onClose: () {},
+              ),
+            ),
+          ),
+        );
+        final hint = tester.renderObject<RenderParagraph>(
+          find.byKey(const ValueKey('comment-hint')),
+        );
+        expect(hint.didExceedMaxLines, isFalse, reason: 'the hint is cut');
+        final bar = tester.getRect(find.byKey(const ValueKey('comment-bar')));
+        expect(
+          bar.height,
+          (width < CommentBar.wideWidth
+                  ? AppPanel.peekHeight
+                  : CommentBar.wideHeight) +
+              34,
+        );
+        final rects = [
+          for (final k in [
+            'comment-home',
+            'comment-hint',
+            'comment-whole-app',
+            'comment-threads',
+            'comment-voice',
+            'comment-bar-close',
+          ])
+            tester.getRect(find.byKey(ValueKey(k))),
+        ];
+        for (final (i, r) in rects.indexed) {
+          expect(r.left, greaterThanOrEqualTo(0));
+          expect(r.right, lessThanOrEqualTo(width));
+          expect(r.top, greaterThanOrEqualTo(bar.top));
+          expect(r.bottom, lessThanOrEqualTo(bar.bottom - 34));
+          for (final o in rects.skip(i + 1)) {
+            expect(r.overlaps(o), isFalse, reason: '$r overlaps $o');
+          }
+        }
+        for (final (i, r) in rects.indexed) {
+          if (i == 1) continue; // comment-hint
+          expect(r.width, greaterThanOrEqualTo(48));
+          expect(r.height, greaterThanOrEqualTo(48));
+        }
+        await tester.tap(find.byKey(const ValueKey('comment-home')));
+        expect(wentHome, isTrue);
+        expect(tester.takeException(), isNull);
+      }, skip: _fonts == null);
+    }
+  });
+
+  testWidgets('onHome shows comment-home and calls back; omitted when null', (
+    tester,
+  ) async {
+    var wentHome = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: CommentBar(
+            threadCount: 0,
+            onWholeApp: () {},
+            onThreads: () {},
+            dictate: false,
+            onVoice: () {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const ValueKey('comment-home')), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: CommentBar(
+            threadCount: 0,
+            onHome: () => wentHome = true,
+            onWholeApp: () {},
+            onThreads: () {},
+            dictate: false,
+            onVoice: () {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const ValueKey('comment-home')), findsOneWidget);
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await tester.tap(find.byKey(const ValueKey('comment-home')));
+    expect(wentHome, isTrue);
   });
 }

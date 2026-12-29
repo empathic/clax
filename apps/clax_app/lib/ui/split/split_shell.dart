@@ -325,6 +325,7 @@ class SplitShellState extends State<SplitShell> {
 
   /// Whether the shell runs [c] now.
   bool _takes(ClaxCommand c) {
+    if (c == ClaxCommand.home) return true;
     if (_typing) return false;
     if (c == ClaxCommand.openSelected) return true;
     if (c == ClaxCommand.deleteApp) {
@@ -336,6 +337,12 @@ class SplitShellState extends State<SplitShell> {
   }
 
   void _run(ClaxCommand c) {
+    if (c == ClaxCommand.home) {
+      if (_over) setState(() => _over = false);
+      go(SplitPlace.home);
+      widget.model.select(const HomeSelected());
+      return;
+    }
     if (c == ClaxCommand.openSelected) return _openSelected();
     if (c == ClaxCommand.deleteApp) {
       if (widget.model.selection case AppSelected(:final id)) {
@@ -604,11 +611,14 @@ class SplitShellState extends State<SplitShell> {
     if (!apple) body = _railed(context, body);
     body = Shortcuts(
       shortcuts: only(
-        (c) => c == ClaxCommand.deleteApp || _starred.contains(c),
+        (c) =>
+            c == ClaxCommand.deleteApp ||
+            c == ClaxCommand.home ||
+            _starred.contains(c),
       ),
       child: Actions(
         actions: {ClaxCommandIntent: _ShellCommand(this)},
-        child: body,
+        child: apple ? body : Focus(autofocus: true, child: body),
       ),
     );
     return CallbackShortcuts(
@@ -623,11 +633,14 @@ class SplitShellState extends State<SplitShell> {
           meta: apple,
           control: !apple,
         ): () => unawaited(_find()),
+        SingleActivator(
+          LogicalKeyboardKey.keyH,
+          shift: true,
+          meta: apple,
+          control: !apple,
+        ): () => _run(ClaxCommand.home),
       },
-      // The Material family's list pane takes no focus of its own (the
-      // Apple family's sidebar does), so the shell starts with the
-      // keyboard for these keys to be heard.
-      child: apple ? body : Focus(autofocus: true, child: body),
+      child: body,
     );
   }
 

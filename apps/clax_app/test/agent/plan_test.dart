@@ -74,6 +74,62 @@ void main() {
       expect(p.stopped, isTrue);
       expect(p.features.single.status, FeatureStatus.todo);
     });
+
+    test('set with freshBuild resets stopped and spentUsd when previous plan '
+        'was stopped with leftover todo items', () async {
+      final s = PlanStore();
+      await s.set('a', const [PlanFeature(id: 'f1', title: 'Old')]);
+      await s.spend('a', 2.5);
+      await s.setStopped('a', true);
+
+      final next = await s.set('a', const [
+        PlanFeature(id: 'f1', title: 'Old'),
+        PlanFeature(id: 'f2', title: 'New'),
+      ], freshBuild: true);
+      expect(next.stopped, isFalse);
+      expect(next.spentUsd, 0);
+    });
+
+    test('set with freshBuild resets spentUsd when previous plan hit '
+        'buildCapUsd with leftover todo items', () async {
+      final s = PlanStore();
+      await s.set('a', const [PlanFeature(id: 'f1', title: 'Old')]);
+      await s.spend('a', buildCapUsd);
+
+      final next = await s.set('a', const [
+        PlanFeature(id: 'f1', title: 'Old'),
+        PlanFeature(id: 'f2', title: 'New'),
+      ], freshBuild: true);
+      expect(next.stopped, isFalse);
+      expect(next.spentUsd, 0);
+    });
+
+    test('set with freshBuild preserves spentUsd for an active build', () async {
+      final s = PlanStore();
+      await s.set('a', const [PlanFeature(id: 'f1', title: 'Active')]);
+      await s.spend('a', 1.75);
+
+      final next = await s.set('a', const [
+        PlanFeature(id: 'f1', title: 'Active'),
+        PlanFeature(id: 'f2', title: 'More'),
+      ], freshBuild: true);
+      expect(next.stopped, isFalse);
+      expect(next.spentUsd, 1.75);
+    });
+
+    test('set without freshBuild never clears stopped or resets spentUsd', () async {
+      final s = PlanStore();
+      await s.set('a', const [PlanFeature(id: 'f1', title: 'Old')]);
+      await s.spend('a', buildCapUsd);
+      await s.setStopped('a', true);
+
+      final next = await s.set('a', const [
+        PlanFeature(id: 'f1', title: 'Old'),
+        PlanFeature(id: 'f2', title: 'New'),
+      ], freshBuild: false);
+      expect(next.stopped, isTrue);
+      expect(next.spentUsd, buildCapUsd);
+    });
   });
 
   group('plan tools', () {

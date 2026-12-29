@@ -29,6 +29,7 @@ Future<void> showChangeSheet(
   int Function()? questions,
   VoidCallback? onQuestions,
   VoidCallback? onRetry,
+  VoidCallback? onViewPlan,
   String? Function(String tid)? labelOf,
 }) {
   Widget sheet({required bool side}) => ChangeSheet(
@@ -42,6 +43,7 @@ Future<void> showChangeSheet(
     questions: questions,
     onQuestions: onQuestions,
     onRetry: onRetry,
+    onViewPlan: onViewPlan,
     labelOf: labelOf,
     side: side,
   );
@@ -116,6 +118,7 @@ class ChangeSheet extends StatefulWidget {
     this.questions,
     this.onQuestions,
     this.onRetry,
+    this.onViewPlan,
     this.labelOf,
     this.side = false,
   });
@@ -145,6 +148,9 @@ class ChangeSheet extends StatefulWidget {
 
   /// Runs a failed change again.
   final VoidCallback? onRetry;
+
+  /// Opens the app's build plan. The sheet closes first.
+  final VoidCallback? onViewPlan;
 
   /// What thread `tid` is anchored to in the shell's words, if known.
   final String? Function(String tid)? labelOf;
@@ -751,6 +757,15 @@ class _ChangeSheetState extends State<ChangeSheet> {
                 ? 'Open threads'
                 : 'Open thread',
           );
+    final viewPlan = widget.onViewPlan == null
+        ? null
+        : ClaxButton(
+            key: const ValueKey('change-view-plan'),
+            kind: ClaxButtonKind.tonal,
+            icon: Icons.checklist_rounded,
+            onPressed: () => _thenClose(widget.onViewPlan!),
+            label: 'View plan',
+          );
     final List<Widget> buttons;
     if (_running) {
       buttons = [
@@ -762,10 +777,11 @@ class _ChangeSheetState extends State<ChangeSheet> {
             onPressed: () => _thenClose(widget.onStop!),
             label: 'Stop',
           ),
+        ?viewPlan,
         ?openThread,
       ];
     } else if (_landed) {
-      buttons = [?openThread];
+      buttons = [?viewPlan, ?openThread];
     } else {
       final retry =
           (outcome == ChangeOutcome.failed ||
@@ -788,6 +804,7 @@ class _ChangeSheetState extends State<ChangeSheet> {
             )
           : null;
       buttons = [
+        ?viewPlan,
         ?openThread,
         ?retry,
         if (retry == null)
