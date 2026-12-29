@@ -84,12 +84,11 @@ function bearer(s: string, i: number): Span | null {
   return [start, runEnd(s, body, isEq)];
 }
 
-/** Rule 2: a `cx?_` token. */
+/** Rule 2: a `cx?_` or `cx??_` token. */
 function claxToken(s: string, i: number): Span | null {
-  if (!wordStart(s, i) || (i > 0 && s.charCodeAt(i - 1) === 0x5f) || s.length < i + 4) return null;
-  if (!(s.charCodeAt(i) === 0x63 && s.charCodeAt(i + 1) === 0x78 && isLower(s.charCodeAt(i + 2)) && s.charCodeAt(i + 3) === 0x5f)) return null;
-  const end = runEnd(s, i + 4, isB64url);
-  return end - (i + 4) >= 16 ? [i, end] : null;
+  const token = /\bcx[a-z]{1,2}_[\w-]{16,}/y;
+  token.lastIndex = i;
+  return token.test(s) ? [i, token.lastIndex] : null;
 }
 
 /** Rule 3: a JWT-shaped string. */
