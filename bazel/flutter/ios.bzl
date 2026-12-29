@@ -86,7 +86,10 @@ def clax_ios_app(name, version_name, version_code):
     """
     swift_library(
         name = "ios_intents",
-        srcs = ["ios/Intents/CommentInClax.swift"],
+        srcs = [
+            "ios/Intents/ClaxAppShortcuts.swift",
+            "ios/Intents/CommentInClax.swift",
+        ],
         # rules_apple's app_intents reads the linked SDK frameworks to find
         # the intents library: it must name AppIntents.
         linkopts = [

@@ -77,6 +77,8 @@ class AppInspector extends StatefulWidget {
     this.lineage,
     this.remote,
     this.cleanIcons = cleanIconsAway,
+    this.canPinShortcut,
+    this.onPinShortcut,
   });
 
   final ClaxApi api;
@@ -107,6 +109,13 @@ class AppInspector extends StatefulWidget {
   /// Cleans the app's icon.svg; by default on a background isolate.
   final IconCleaner cleanIcons;
 
+  /// Whether the platform supports pinning this app to the home screen; null
+  /// hides the button.
+  final Future<bool> Function()? canPinShortcut;
+
+  /// Pins [app] (with its cleaned [svg], if any) to the home screen.
+  final Future<bool> Function(ArtifactSummary app, String? svg)? onPinShortcut;
+
   @override
   State<AppInspector> createState() => _AppInspectorState();
 }
@@ -128,6 +137,7 @@ class _AppInspectorState extends State<AppInspector> {
 
   /// The live version's `icon.svg`, cleaned; null without one.
   String? _icon;
+  var _canPin = false;
 
   final _collections = _Read<List<CollectionInfo>>();
   final _texts = _Read<Map<String, String>>();
@@ -138,6 +148,19 @@ class _AppInspectorState extends State<AppInspector> {
     unawaited(_load());
     unawaited(_loadCollections());
     unawaited(_loadLineage());
+    unawaited(_loadCanPin());
+  }
+
+  Future<void> _loadCanPin() async {
+    final check = widget.canPinShortcut;
+    if (check == null || widget.onPinShortcut == null) return;
+    bool ok;
+    try {
+      ok = await check();
+    } on Object {
+      ok = false;
+    }
+    if (mounted && ok != _canPin) setState(() => _canPin = ok);
   }
 
   Future<void> _loadLineage() async {
@@ -270,6 +293,9 @@ class _AppInspectorState extends State<AppInspector> {
           onShare: widget.bundles == null
               ? null
               : (origin) => unawaited(_share(_icon, origin)),
+          onPinShortcut: _canPin && widget.onPinShortcut != null
+              ? () => unawaited(widget.onPinShortcut!(d.artifact, _icon))
+              : null,
           sharing: sharingLine(_lineage),
           remote: switch (widget.remote) {
             final r? => RemoteCard(
@@ -541,6 +567,7 @@ class _Overview extends StatelessWidget {
     this.icon,
     this.shareLabel,
     this.onShare,
+    this.onPinShortcut,
     this.sharing,
     this.remote,
   });
@@ -552,6 +579,9 @@ class _Overview extends StatelessWidget {
   final String? shareLabel;
   /// Shares the app, the share sheet pointing from the button's rect.
   final void Function(Rect origin)? onShare;
+
+  /// Pins the app to the platform's home screen; no button when null.
+  final VoidCallback? onPinShortcut;
 
   /// [sharingLine]'s line.
   final String? sharing;
@@ -604,35 +634,74 @@ class _Overview extends StatelessWidget {
             ),
           ],
         ),
-        if (sharing != null || onShare != null) ...[
+        if (sharing != null || onShare != null || onPinShortcut != null) ...[
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  sharing ?? '',
-                  key: const ValueKey('sharing-line'),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
+          if (onPinShortcut == null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    sharing ?? '',
+                    key: const ValueKey('sharing-line'),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
+                ),
+                if (onShare case final share?)
+                  Builder(
+                    builder: (button) => OutlinedButton.icon(
+                      key: const ValueKey('inspector-share'),
+                      onPressed: () => share(shareAnchorOf(button)),
+                      icon: Icon(
+                        shareLabel == 'Export…'
+                            ? Icons.save_alt_rounded
+                            : Icons.ios_share_rounded,
+                        size: 18,
+                      ),
+                      label: Text(shareLabel ?? 'Share app'),
+                    ),
+                  ),
+              ],
+            )
+          else ...[
+            if (sharing case final line?) ...[
+              Text(
+                line,
+                key: const ValueKey('sharing-line'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
-              if (onShare case final share?)
-                Builder(
-                  builder: (button) => OutlinedButton.icon(
-                    key: const ValueKey('inspector-share'),
-                    onPressed: () => share(shareAnchorOf(button)),
-                    icon: Icon(
-                      shareLabel == 'Export…'
-                          ? Icons.save_alt_rounded
-                          : Icons.ios_share_rounded,
-                      size: 18,
-                    ),
-                    label: Text(shareLabel ?? 'Share app'),
-                  ),
-                ),
+              const SizedBox(height: 8),
             ],
-          ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (onShare case final share?)
+                  Builder(
+                    builder: (button) => OutlinedButton.icon(
+                      key: const ValueKey('inspector-share'),
+                      onPressed: () => share(shareAnchorOf(button)),
+                      icon: Icon(
+                        shareLabel == 'Export…'
+                            ? Icons.save_alt_rounded
+                            : Icons.ios_share_rounded,
+                        size: 18,
+                      ),
+                      label: Text(shareLabel ?? 'Share app'),
+                    ),
+                  ),
+                OutlinedButton.icon(
+                  key: const ValueKey('inspector-pin-shortcut'),
+                  onPressed: onPinShortcut,
+                  icon: const Icon(Icons.add_to_home_screen_rounded, size: 18),
+                  label: const Text('Add to Home screen'),
+                ),
+              ],
+            ),
+          ],
         ],
         if (remote case final card?) ...[
           const SizedBox(height: 12),

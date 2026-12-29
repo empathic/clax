@@ -142,6 +142,25 @@ for t in 'scheme="clax"' 'scheme="https"' 'host="clax.dev"' 'pathPattern="/a/...
     if grep -qF "android:${t%%=*}(" <<<"$(grep -F "=${t#*=}" <<<"$receiver")"; then ok "BundleReceiverActivity's filters have $t"; else bad "BundleReceiverActivity's filters have $t"; fi
 done
 if awk '/flutter_deeplinking_enabled/ { f = 1; next } f && /android:value/ { print; exit }' <<<"$manifest" | grep '=false' >/dev/null; then ok "Flutter's deep linking is off"; else bad "Flutter's deep linking is off"; fi
+# Static launcher shortcuts: MainActivity points android.app.shortcuts to
+# @xml/shortcuts, which declares the static new_app shortcut targeting
+# dev.empathic.clax / dev.empathic.clax_app.MainActivity.
+main_activity="$(awk '/E: (activity|receiver|service|provider)( |$)/ { if (keep) printf "%s", buf; buf = ""; keep = 0 } { buf = buf $0 "\n" } /"dev.empathic.clax_app.MainActivity"/ { keep = 1 } END { if (keep) printf "%s", buf }' <<<"$manifest")"
+shortcuts_id="$(awk '/"android\.app\.shortcuts"/ { f = 1; next } f && /android:resource/ { sub(/.*=@/, ""); sub(/[^0-9a-fx].*/, ""); print; exit }' <<<"$main_activity")"
+if [ -n "$shortcuts_id" ] && grep -qE "^ *resource $shortcuts_id xml/shortcuts\$" <<<"$resources"; then
+    shortcuts_path="$(sed -n "/^ *resource $shortcuts_id xml\/shortcuts\$/,/ resource /p" <<<"$resources" | sed -n 's/.*(file) \([^ ]*\).*/\1/p' | sed -n 1p)"
+    shortcuts_xml="$("$aapt2" dump xmltree --file "$shortcuts_path" "$apk" 2>&1 || true)"
+    if grep -qF '"new_app"' <<<"$shortcuts_xml" \
+        && grep -qF '"dev.empathic.clax.SHORTCUT_NEW"' <<<"$shortcuts_xml" \
+        && grep -qF '"dev.empathic.clax"' <<<"$shortcuts_xml" \
+        && grep -qF '"dev.empathic.clax_app.MainActivity"' <<<"$shortcuts_xml"; then
+        ok "MainActivity declares @xml/shortcuts with static new_app shortcut"
+    else
+        bad "@xml/shortcuts ($shortcuts_path) declares static new_app shortcut for dev.empathic.clax / dev.empathic.clax_app.MainActivity"
+    fi
+else
+    bad "MainActivity declares android.app.shortcuts=@xml/shortcuts (it is ${shortcuts_id:-unset})"
+fi
 files="$(unzip -l "$apk" | awk '{print $4}')"
 for abi in arm64-v8a x86_64; do
     for lib in libapp.so libflutter.so libclax_embed.so; do

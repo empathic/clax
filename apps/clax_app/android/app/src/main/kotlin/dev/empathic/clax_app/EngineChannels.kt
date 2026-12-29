@@ -43,6 +43,8 @@ class EngineChannels(private val app: Context, engine: FlutterEngine) {
 
     val background = BackgroundWorkChannel(app, messenger) { activity }
     val bundles = BundleIntake(app, messenger)
+    val intents = IntentsChannel(messenger)
+    val shortcuts = ShortcutsChannel(app, messenger)
     val scheme = SchemeHost(messenger) { id ->
         @Suppress("DEPRECATION")
         WebViewFlutterAndroidExternalApi.getWebView(engine, id)
@@ -125,6 +127,7 @@ class EngineChannels(private val app: Context, engine: FlutterEngine) {
         this.activity = activity
         background.attach(activity.intent)
         bundles.attach(activity.intent)
+        intents.attach(activity.intent)
     }
 
     /**

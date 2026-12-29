@@ -9,6 +9,14 @@ class AppDelegate: FlutterAppDelegate {
   private var pendingBundles: [[String: String]] = []
   private var bundlesReady = false
 
+  private var intents: FlutterMethodChannel?
+  private var pendingIntents: [String] = []
+  private var intentsReady = false
+
+  private var shortcuts: FlutterMethodChannel?
+  private var shortcutApps: [(id: String, title: String, starred: Bool)] = []
+  private static let maxDockApps = 8
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return true
   }
@@ -34,6 +42,8 @@ class AppDelegate: FlutterAppDelegate {
   override func applicationWillFinishLaunching(_ notification: Notification) {
     super.applicationWillFinishLaunching(notification)
     installBundles()
+    installIntents()
+    installShortcuts()
     installMenus()
     ClaxEngine.windows.open = { [weak self] kind in self?.openWindow(kind) ?? false }
   }
@@ -127,15 +137,161 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   /// `.clax` files the person opens in Clax (Finder, a double click, Open
-  /// With) and `clax:` links (Get in Clax, "Open in Clax") go to
-  /// Dart; any other URL goes to the plugins as before.
+  /// With), `clax:` app shortcut URLs (`clax:open/<aid>`, `clax:new`,
+  /// `clax:comment`), and `clax:` Get-in-Clax links go to Dart; any other URL
+  /// goes to the plugins as before.
   override func application(_ application: NSApplication, open urls: [URL]) {
-    let clax = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "clax" }
-    let links = urls.filter { $0.scheme?.lowercased() == "clax" }
-    let rest = urls.filter { !clax.contains($0) && !links.contains($0) }
-    for url in clax { openedBundle(["path": url.path]) }
-    for url in links { openedBundle(["url": url.absoluteString]) }
+    var rest: [URL] = []
+    for url in urls {
+      if url.isFileURL && url.pathExtension.lowercased() == "clax" {
+        openedBundle(["path": url.path])
+      } else if let token = Self.shortcutToken(for: url) {
+        bringMainForward()
+        postIntent(token)
+      } else if url.scheme?.lowercased() == "clax" {
+        openedBundle(["url": url.absoluteString])
+      } else {
+        rest.append(url)
+      }
+    }
     if !rest.isEmpty { super.application(application, open: rest) }
+  }
+
+  /// Right-clicking the Dock icon shows "New App" and the top synced apps.
+  override func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    let menu = NSMenu()
+    let newItem = NSMenuItem(
+      title: "New App", action: #selector(dockShortcut(_:)), keyEquivalent: "")
+    newItem.target = self
+    newItem.representedObject = "new"
+    menu.addItem(newItem)
+    if !shortcutApps.isEmpty {
+      menu.addItem(.separator())
+      for app in shortcutApps {
+        let item = NSMenuItem(
+          title: app.title, action: #selector(dockShortcut(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = "open:\(app.id)"
+        menu.addItem(item)
+      }
+    }
+    return menu
+  }
+
+  @objc private func dockShortcut(_ sender: NSMenuItem) {
+    guard let token = sender.representedObject as? String else { return }
+    bringMainForward()
+    postIntent(token)
+  }
+
+  private func bringMainForward() {
+    ClaxEngine.windows.window(kind: "main")?.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// The `dev.empathic.clax/intents` channel for `ChannelIntents` in
+  /// `lib/platform/intents.dart`.
+  private func installIntents() {
+    guard intents == nil else { return }
+    let channel = FlutterMethodChannel(
+      name: "dev.empathic.clax/intents",
+      binaryMessenger: ClaxEngine.shared.binaryMessenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self, call.method == "initial" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self.intentsReady = true
+      result(self.pendingIntents)
+      self.pendingIntents.removeAll()
+    }
+    intents = channel
+  }
+
+  private func postIntent(_ token: String) {
+    installIntents()
+    if intentsReady, let channel = intents {
+      channel.invokeMethod("intent", arguments: token)
+    } else {
+      pendingIntents.append(token)
+    }
+  }
+
+  /// The `dev.empathic.clax/shortcuts` channel for `ChannelAppShortcuts` in
+  /// `lib/platform/app_shortcuts.dart`. Keeps the top synced apps for the Dock
+  /// menu.
+  private func installShortcuts() {
+    guard shortcuts == nil else { return }
+    let channel = FlutterMethodChannel(
+      name: "dev.empathic.clax/shortcuts",
+      binaryMessenger: ClaxEngine.shared.binaryMessenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        result(nil)
+        return
+      }
+      switch call.method {
+      case "sync":
+        let rawApps = (call.arguments as? [String: Any])?["apps"] as? [[String: Any]] ?? []
+        var seen = Set<String>()
+        var next: [(id: String, title: String, starred: Bool)] = []
+        for raw in rawApps {
+          guard let id = raw["id"] as? String, Self.isArtifactId(id), seen.insert(id).inserted
+          else { continue }
+          let rawTitle = (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+          let title = (rawTitle?.isEmpty == false) ? rawTitle! : "Untitled app"
+          let starred = raw["starred"] as? Bool ?? false
+          next.append((id: id, title: title, starred: starred))
+          if next.count >= Self.maxDockApps { break }
+        }
+        self.shortcutApps = next
+        result(nil)
+      case "canPin":
+        result(false)
+      case "pin":
+        result(false)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    shortcuts = channel
+  }
+
+  private static func isArtifactId(_ value: String) -> Bool {
+    let bytes = Array(value.utf8)
+    guard bytes.count == 12 else { return false }
+    return bytes.allSatisfy { b in
+      (b >= 0x30 && b <= 0x39)
+        || (b >= 0x61 && b <= 0x68)
+        || b == 0x6a || b == 0x6b
+        || b == 0x6d || b == 0x6e
+        || (b >= 0x70 && b <= 0x74)
+        || (b >= 0x76 && b <= 0x7a)
+    }
+  }
+
+  /// Parses strict `clax:` shortcut URLs (`clax:open/<aid>`, `clax://open/<aid>`,
+  /// `clax:new`, `clax://new`, `clax:comment`, `clax://comment`) into wire
+  /// tokens; returns `nil` for `clax:get?url=...`, `clax:open?url=...`, or any
+  /// malformed URL.
+  private static func shortcutToken(for url: URL) -> String? {
+    let raw = url.absoluteString
+    guard raw.count >= 5, raw.prefix(5).lowercased() == "clax:" else { return nil }
+    var rest = Substring(raw.dropFirst(5))
+    if rest.contains("?") || rest.contains("#") || rest.contains("%") { return nil }
+    if rest.hasPrefix("//") {
+      rest = rest.dropFirst(2)
+    }
+    if rest.hasSuffix("/") {
+      rest = rest.dropLast(1)
+    }
+    if rest == "new" { return "new" }
+    if rest == "comment" { return "comment" }
+    if rest.hasPrefix("open/") {
+      let aid = String(rest.dropFirst(5))
+      return isArtifactId(aid) ? "open:\(aid)" : nil
+    }
+    return nil
   }
 
   /// The `dev.empathic.clax/bundles` channel for `ChannelBundleIntake` in

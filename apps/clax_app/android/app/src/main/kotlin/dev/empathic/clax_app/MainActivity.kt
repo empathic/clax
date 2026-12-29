@@ -43,6 +43,7 @@ class MainActivity : FlutterActivity() {
         channels?.background?.onNewIntent(intent)
         notice?.onNewIntent(intent)
         channels?.bundles?.onNewIntent(intent)
+        channels?.intents?.onNewIntent(intent)
     }
 
     override fun onRequestPermissionsResult(

@@ -35,8 +35,9 @@
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
-    <!-- clax:get?url=<artifact URL>, Get in Clax from any hosted Clax
-         (ios/Runner/BundleIntake.swift hands it to Dart). -->
+    <!-- clax:get?url=<artifact URL> (Get in Clax, BundleIntake.swift) and
+         clax: app shortcut URLs (clax:open/<id>, clax:new, clax:comment,
+         IntentsChannel.swift). -->
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -102,6 +103,17 @@
             </array>
         </dict>
     </dict>
+    <key>UIApplicationShortcutItems</key>
+    <array>
+        <dict>
+            <key>UIApplicationShortcutItemIconSymbolName</key>
+            <string>plus</string>
+            <key>UIApplicationShortcutItemTitle</key>
+            <string>New App</string>
+            <key>UIApplicationShortcutItemType</key>
+            <string>dev.empathic.clax.new</string>
+        </dict>
+    </array>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
     <key>UILaunchStoryboardName</key>

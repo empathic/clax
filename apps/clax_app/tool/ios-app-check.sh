@@ -75,10 +75,12 @@ for t in '"public.filename-extension":["clax"]' '"public.mime-type":["applicatio
     if grep -qF "$t" <<<"$tags"; then ok "dev.empathic.clax.bundle's tag $t"; else bad "dev.empathic.clax.bundle's tag $t: UTTypeTagSpecification is '$tags'"; fi
 done
 want LSSupportsOpeningDocumentsInPlace false "a .clax is copied in, not opened in place"
-# Get in Clax: clax: links open in Clax, and reach Dart on the bundles
-# channel rather than as a route Flutter pushes.
+# Get in Clax and app shortcuts: clax: links open in Clax, static Quick Action
+# is declared, and links reach Dart on our own channels rather than as routes
+# Flutter pushes.
 want CFBundleURLTypes.0.CFBundleURLSchemes.0 clax "Clax opens clax: links"
 want FlutterDeepLinkingEnabled false "links are not pushed as Flutter routes"
+want UIApplicationShortcutItems.0.UIApplicationShortcutItemType dev.empathic.clax.new "static New App quick action"
 # The permission prompts: iOS shows each string under its question, and
 # ends the app on a request whose key is missing.
 want NSCameraUsageDescription "An app you made in Clax can take a photo when you let it." "the camera prompt's words"
@@ -104,7 +106,7 @@ if cmp -s "$assets/home.clax" "$home"; then ok "the home bundle built from the s
 actions="$app/Metadata.appintents/extract.actionsdata"
 if [ -f "$actions" ]; then
     ok "Metadata.appintents"
-    for t in CommentInClax "Comment in Clax"; do
+    for t in CommentInClax "Comment in Clax" NewClaxAppIntent "New App in Clax" OpenClaxAppIntent "Open App in Clax" ClaxAppEntity; do
         if grep -qF "\"$t\"" "$actions"; then ok "Metadata.appintents names \"$t\""; else bad "Metadata.appintents names \"$t\""; fi
     done
 else
@@ -132,9 +134,9 @@ if [ -f "$bin" ]; then
     done
     # ios/Runner/Background.swift: its channel and its two background tasks.
     # ios/Runner/BundleIntake.swift: the bundles channel.
-    # ios/Runner/IntentsChannel.swift: the intents channel.
+    # ios/Runner/IntentsChannel.swift: the intents and shortcuts channels.
     for t in dev.empathic.clax/background "Clax trim" "Clax run" dev.empathic.clax/bundles \
-        dev.empathic.clax/intents; do
+        dev.empathic.clax/intents dev.empathic.clax/shortcuts; do
         if grep -qxF "$t" <<<"$texts"; then ok "the binary holds \"$t\""; else bad "the binary holds \"$t\""; fi
     done
 else
