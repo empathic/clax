@@ -590,6 +590,9 @@ pub struct PiFound {
     pub settings: Vec<PathBuf>,
     /// Why `pi list` did not run, when it did not.
     pub list_error: Option<String>,
+    /// Whether `pi list` shows a user package that the user settings file
+    /// read does not list.
+    pub pi_reads_other_settings: bool,
 }
 
 impl PiFound {
@@ -652,10 +655,17 @@ fn pi_settings_packages(dirs: &Dirs, project: Option<&Path>) -> (Vec<PiPackage>,
 /// output of `pi list` when it ran. A root both find is listed once.
 pub fn pi_found(dirs: &Dirs, probe: &PiProbe) -> PiFound {
     let (mut packages, settings) = pi_settings_packages(dirs, probe.project.as_deref());
+    let mut pi_reads_other_settings = false;
     let list_error = match &probe.list {
         Err(e) => Some(e.clone()),
         Ok(text) => {
-            for l in parse_pi_list(text) {
+            let listed = parse_pi_list(text);
+            let have = pi_sources(&dirs.pi_dir.join("settings.json"));
+            pi_reads_other_settings = listed
+                .iter()
+                .filter(|l| l.scope == PiScope::User)
+                .any(|l| !have.iter().any(|s| s.trim() == l.source.trim()));
+            for l in listed {
                 let Some(root) = l.path.filter(|p| is_clax_pi_package(p)) else {
                     continue;
                 };
@@ -677,6 +687,7 @@ pub fn pi_found(dirs: &Dirs, probe: &PiProbe) -> PiFound {
         packages,
         settings,
         list_error,
+        pi_reads_other_settings,
     }
 }
 
@@ -743,6 +754,14 @@ pub fn pi_plugin_check(found: &PiFound, binary_version: &str) -> (Value, Option<
             "`pi list` did not run ({e}); the packages were found from the settings files alone"
         ));
     } else {
+        if found.pi_reads_other_settings
+            && let Some(user) = found.settings.first()
+        {
+            lines.push(format!(
+                "note: `pi list` shows user packages that {} does not list, so Pi reads another settings file; set PI_CODING_AGENT_DIR to the directory of that file where clax runs",
+                user.display()
+            ));
+        }
         for p in &found.packages {
             if !p.by_settings {
                 lines.push(format!(
@@ -2136,6 +2155,32 @@ mod tests {
         let (p, _) = pi_plugin_check(&found, V);
         let d = p["detail"].as_str().unwrap();
         assert!(!d.contains("note:"), "{d}");
+    }
+
+    #[test]
+    fn a_pi_list_entry_missing_from_the_settings_file_names_the_variable() {
+        let f = Fixture::new();
+        // Pi's launcher sets PI_CODING_AGENT_DIR for Pi alone, so `pi list`
+        // reads `.config/pi/agent`, and doctor reads `.pi/agent`.
+        let npm = f.pi_package(".config/pi/agent/npm/node_modules/@empathic/clax-pi");
+        f.write(
+            ".config/pi/agent/settings.json",
+            &json!({"packages": [format!("npm:{PI_PACKAGE}")]}).to_string(),
+        );
+        let list = format!(
+            "User packages:\n  npm:{PI_PACKAGE}\n    {}\n",
+            npm.display()
+        );
+        let found = pi_found(&f.dirs(), &f.pi_probe(None, Ok(list)));
+        let (p, _) = pi_plugin_check(&found, V);
+        let d = p["detail"].as_str().unwrap();
+        assert!(
+            d.contains(&format!(
+                "note: `pi list` shows user packages that {} does not list, so Pi reads another settings file; set PI_CODING_AGENT_DIR",
+                f.home().join(".pi/agent/settings.json").display()
+            )),
+            "{d}"
+        );
     }
 
     #[test]
