@@ -1374,9 +1374,10 @@ impl Store {
             let known: Option<(bool, bool, bool, String)> = tx
                 .query_row(
                     "SELECT v.owner, v.person,
-                            v.person_revoked_at IS NOT NULL OR gi.blocked_at IS NOT NULL, v.public_id
-                       FROM github_identities gi JOIN viewers v ON v.id = gi.viewer_id
-                      WHERE lower(gi.login) = ?1 ORDER BY gi.signed_in_at DESC LIMIT 1",
+                            v.person_revoked_at IS NOT NULL OR i.blocked_at IS NOT NULL, v.public_id
+                       FROM identities i JOIN viewers v ON v.id = i.account_id
+                      WHERE i.connection = 'github' AND lower(i.handle) = ?1
+                      ORDER BY i.last_used_at DESC LIMIT 1",
                     params![login],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )

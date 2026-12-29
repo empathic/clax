@@ -58,8 +58,8 @@ export function suggest(query: string, candidates: ShareCandidate[], people: Sha
 /** What the add field names: a chosen suggestion's person; else, for text with no `@` first that is
  * one of `candidates`' names (any case), that person; else the login typed. Null when none, or when
  * the name is more than one candidate's: a word naming someone here is never taken for a stranger's
- * GitHub login, which takes the `@`. */
-export function subject(query: string, chosen: ShareCandidate | null, candidates: ShareCandidate[] = []): { person: string } | { github_login: string } | null {
+ * GitHub login, which takes the `@`. Without `logins` (no one signs in here with GitHub) a login is no one. */
+export function subject(query: string, chosen: ShareCandidate | null, candidates: ShareCandidate[] = [], logins = true): { person: string } | { github_login: string } | null {
   if (chosen) return { person: chosen.person };
   const typed = query.trim();
   if (!typed.startsWith("@")) {
@@ -67,7 +67,7 @@ export function subject(query: string, chosen: ShareCandidate | null, candidates
     if (named.length === 1) return { person: named[0].person };
     if (named.length > 1) return null;
   }
-  const login = parseLogin(query);
+  const login = logins ? parseLogin(query) : null;
   return login ? { github_login: login } : null;
 }
 

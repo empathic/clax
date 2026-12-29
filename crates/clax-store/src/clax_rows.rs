@@ -564,7 +564,7 @@ impl Store {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::github::GitHubUser;
+    use crate::identities::GitHubUser;
     use crate::shares::{ShareAccess, ShareTo};
     use crate::test_util::{DAEMON, artifact, store};
     use clax_core::publish::validate;
@@ -587,7 +587,9 @@ mod tests {
             name: None,
             avatar_url: None,
         };
-        let mia = st.github_sign_in(DAEMON, &user, false).unwrap().0;
+        let mia = crate::test_util::github_sign_in(&st, DAEMON, &user, false)
+            .unwrap()
+            .0;
         let aid = artifact(&st, None);
         st.add_asset(
             DAEMON,

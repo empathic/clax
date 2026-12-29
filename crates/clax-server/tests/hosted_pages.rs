@@ -1,5 +1,6 @@
 //! A hosted daemon's pages (`clax_server::hosted`): `/setup` while setup is
-//! open, the join and sign-in pages without a referrer, and the artifact
+//! open, the join and sign-in pages, which tell no other origin their
+//! address, and the artifact
 //! page's bootstrap for a guest of a page shared by link, served from a
 //! scratch web UI.
 #![cfg(debug_assertions)]
@@ -31,7 +32,7 @@ async fn spawn(clock: Arc<ManualClock>, dist: &tempfile::TempDir) -> TestServer 
 }
 
 #[tokio::test]
-async fn the_sign_in_pages_load_without_a_referrer_and_setup_closes_once_done() {
+async fn the_sign_in_pages_send_no_other_origin_a_referrer_and_setup_closes_once_done() {
     let dist = dist();
     let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
     let ts = spawn(clock, &dist).await;
@@ -40,10 +41,17 @@ async fn the_sign_in_pages_load_without_a_referrer_and_setup_closes_once_done() 
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["referrer-policy"], "no-referrer");
     assert_eq!(r.headers()["cache-control"], "no-store");
-    for path in ["/join/K7QF-M2XD-9PNA", "/signin/cxl_x", "/signin"] {
+    // `/signin` and `/device` post a form to their own origin, which a
+    // browser names in `Origin` only when the page may send it a referrer.
+    for (path, referrer) in [
+        ("/join/K7QF-M2XD-9PNA", "no-referrer"),
+        ("/signin/cxl_x", "no-referrer"),
+        ("/signin", "same-origin"),
+        ("/device", "same-origin"),
+    ] {
         let r = ts.get(path).await;
         assert_eq!(r.status(), 200, "{path}");
-        assert_eq!(r.headers()["referrer-policy"], "no-referrer", "{path}");
+        assert_eq!(r.headers()["referrer-policy"], referrer, "{path}");
         assert_eq!(
             r.headers()["content-security-policy"],
             "frame-ancestors 'none'",

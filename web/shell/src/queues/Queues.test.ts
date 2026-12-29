@@ -112,6 +112,18 @@ describe("Queues", () => {
     expect(m.root.querySelector(".qstat")!.textContent).toBe("Made Feedback.");
   });
 
+  it("opens Manage's panel with the press, and closes it with the next", async () => {
+    stubFetch(routes({}));
+    const m = mount(Queues, {});
+    await settle();
+    const manage = [...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage")!;
+    const shown = () => [manage.getAttribute("aria-expanded"), !!m.root.querySelector('input[name="person"]')];
+    click(manage);
+    expect(shown()).toEqual(["true", true]);
+    click(manage);
+    expect(shown()).toEqual(["false", false]);
+  });
+
   it("shows a new service grant's token and key once, with the warning, and forgets them on Done", async () => {
     const made = { grant: { id: "sg1", name: "backend", created_at: "2026-10-27T11:00:00Z" }, token: "cxq_secret", private_key: "MC4CAQAw" };
     const calls = stubFetch(routes({ "POST /api/queues/q1/service-grants": made }));

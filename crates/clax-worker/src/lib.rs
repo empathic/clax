@@ -96,6 +96,9 @@
 //! - `GET /do/{name}/ws`: a WebSocket; each text message is stored as a note
 //!   and answered with its row ID and the note count.
 //!
+//! With the same var, `POST /_worker/atproto-fetch` sends one request
+//! through Bluesky sign-in's transport (`atproto_fetch`).
+//!
 //! The Worker also hands `/git/<repo>.git/…` and `/_dev/repos/…` to
 //! [`repos`] (artifact repositories, their tokens and assets), and, with
 //! `CLAX_DIAG_ROUTES` = `1`, `/_diag/…` to [`diag`] (what the platform's
@@ -129,6 +132,7 @@
 //! and `npm run e2e` (`e2e.mjs`) the Clax instance in two browsers.
 
 mod app_data;
+mod atproto_fetch;
 pub mod bot;
 mod clax;
 pub mod diag;
@@ -257,6 +261,11 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
             return SyncComplete::heard(to_object(&env, Some(site), req).await?);
         }
         Route::App => {}
+    }
+    // With the test routes, the sign-in transport's own.
+    #[cfg(target_arch = "wasm32")]
+    if spike && path == atproto_fetch::TEST_PATH {
+        return atproto_fetch::test_route(req).await;
     }
     // With the test routes, a shell object's own (`shell`).
     if spike && let Some((aid, _)) = shell_test_route(&path) {

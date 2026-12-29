@@ -34,6 +34,31 @@ async fn hosted() -> (TestServer, tempfile::TempDir) {
     (ts, dir)
 }
 
+/// `ts`'s sign-in page lists the connections `GET /api/hosted/me` does, so
+/// its first render offers every one of them.
+#[tokio::test]
+async fn the_sign_in_page_carries_every_connection_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), ENTRY).unwrap();
+    let web: Arc<dyn clax_core::embedded::FileTree> =
+        Arc::new(clax_core::embedded::DiskTree::new(dir.path()));
+    let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
+    let ts = TestServer::spawn_hosted_with(clock, Some(SECRET), move |s| {
+        s.web = web;
+        let h = Arc::try_unwrap(s.hosted.take().unwrap()).ok().unwrap();
+        s.hosted = Some(Arc::new(h.with_connection(Arc::new(
+            clax_http::connections::bluesky::Bluesky::native(),
+        ))));
+    })
+    .await;
+    let b = page(&ts, "/signin", None).await;
+    assert_eq!(
+        b["hosted"]["connections"],
+        json!([{"id": "bluesky", "protocol": "atproto", "label": "Bluesky", "needs_handle": true}]),
+        "{b}"
+    );
+}
+
 /// A request to the daemon at its public host, from the browser holding `session`.
 fn at(
     ts: &TestServer,

@@ -1,11 +1,14 @@
 // Where a sign-in page returns to (`?next=`, which `/site-signin` sends a
 // signed-out browser with: crates/clax-server/src/routes/site_signin.rs).
 // The rules are the server's (crates/clax-http/src/site_access.rs
-// `safe_next`, and crates/clax-server/src/github.rs `return_path` for the
-// GitHub flow, which carries it): a path on this origin of at most 2048
-// characters that starts with one `/`, holds no backslash, control
-// character or anything past ASCII, and resolves on this origin. Anything
-// else, absent included, is null: the page goes where it went before.
+// `safe_next`, and crates/clax-server/src/connections.rs `return_path` for
+// a connection's flow, which carries it): a path on this origin of at most
+// 2048 characters that starts with one `/`, holds no backslash, control
+// character or anything past ASCII, resolves on this origin, and is none
+// of the routes that start or finish a sign-in (`/auth/…`, as that file's
+// `starts_sign_in` reads it: a sign-in ends on a page, never in
+// another sign-in, whoever wrote `next`). Anything else,
+// absent included, is null: the page goes where it went before.
 
 const MAX_NEXT = 2048;
 
@@ -17,11 +20,20 @@ export function safeNext(raw: string | null | undefined, origin: string): string
   // `Location` would not hold as it is.
   if (!/^[\x20-\x7e]*$/.test(raw)) return null;
   try {
-    if (new URL(raw, origin).origin !== new URL(origin).origin) return null;
+    const to = new URL(raw, origin);
+    if (to.origin !== new URL(origin).origin) return null;
+    if (startsSignIn(to.pathname)) return null;
   } catch {
     return null;
   }
   return raw;
+}
+
+/** Whether `pathname` (resolved: no dot segments) is under `/auth/`, escapes and repeated slashes read through. */
+function startsSignIn(pathname: string): boolean {
+  let path = pathname;
+  try { path = decodeURIComponent(pathname); } catch { /* as it is */ }
+  return path.split("/").find(s => s !== "") === "auth";
 }
 
 /** The current page's `?next=` as [`safeNext`] takes it. */

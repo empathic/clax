@@ -25,6 +25,19 @@ describe("safeNext", () => {
   });
 });
 
+describe("safeNext and the sign-in routes", () => {
+  it("refuses every form of a route that starts or finishes a sign-in", () => {
+    for (const raw of [
+      "/auth/bluesky?hint=did:plc:mallory", "/auth/github", "/auth/bluesky/callback?code=c", "/auth", "/auth/",
+      "/x/../auth/bluesky?hint=m.example", "/./auth/bluesky", "/%61uth/bluesky", "/auth%2Fbluesky", "/%2e%2e/auth/bluesky",
+    ]) expect(safeNext(raw, origin), raw).toBeNull();
+  });
+
+  it("keeps a path that only names one", () => {
+    for (const raw of ["/authors", "/a/auth", "/signin?next=%2Fauth%2Fbluesky", "/device?code=AB&next=%2Fauth%2Fgithub"]) expect(safeNext(raw, origin), raw).toBe(raw);
+  });
+});
+
 describe("loopbackReturn", () => {
   it("accepts only this machine's http pages, normalised", () => {
     for (const [raw, out] of [

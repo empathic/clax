@@ -7,15 +7,19 @@
 // count, and `PRAGMA integrity_check` says ok. The spike's routes are test
 // routes (`CLAX_TEST_ROUTES` = `1`); a last start with the checked-in
 // `wrangler.jsonc`'s variables checks that they are absent without it, as
-// are the instance's test routes. Each wrangler is stopped by
+// are the instance's test routes. The first start also drives Bluesky
+// sign-in's transport (src/atproto_fetch.rs) against a server of this
+// process: a redirect answered unfollowed, the body cap with and without a
+// Content-Length, and the DPoP headers. Each wrangler is stopped by
 // the process group it was started in. Prints one line per check and a JSON
 // summary; exits non-zero on the first failure.
 //
 // `node test-wasm.mjs --no-build` skips the build.
 
 import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
-import { HERE, STATE, build, pruneRuns, start, writeConfig } from "./harness.mjs";
+import { HANG_MS, HERE, STATE, build, pruneRuns, start, timeout, until, writeConfig } from "./harness.mjs";
 
 const ROOT = join(STATE, "wasm-test");
 const KEEP_RUNS = 3;
@@ -44,6 +48,89 @@ async function ok(base, method, path) {
   return r.body;
 }
 
+/** Bluesky sign-in's transport, through the Worker at `base`, against a
+ * server here that logs each request it gets. */
+async function transport(base) {
+  const CAP = 1024;
+  const seen = [];
+  // Bodies past the cap still being sent, by path.
+  const open = new Set();
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      seen.push({ method: req.method, path: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
+      switch (req.url) {
+        case "/redirect":
+          res.writeHead(302, { location: "/target" }).end("moved");
+          break;
+        case "/token":
+          res.writeHead(200, { "content-type": "application/json", "DPoP-Nonce": "nonce-2" }).end('{"sub":"x"}');
+          break;
+        case "/at-cap":
+          res.end("x".repeat(CAP));
+          break;
+        case "/declared":
+        case "/endless": {
+          // Neither body ever ends: only a reader that stops gets an answer.
+          open.add(req.url);
+          res.on("close", () => open.delete(req.url));
+          if (req.url === "/declared") {
+            res.writeHead(200, { "content-length": String(CAP + 1) }).flushHeaders();
+            break;
+          }
+          const more = () => {
+            while (!res.destroyed && res.write("x".repeat(CAP)));
+          };
+          res.on("drain", more);
+          more();
+          break;
+        }
+        default:
+          res.end("reached");
+      }
+    });
+  });
+  await new Promise((ok, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => ok());
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const send = async (path, ask = {}) => {
+    const sent = fetch(`${base}/_worker/atproto-fetch`, {
+      method: "POST",
+      body: JSON.stringify({ url: `${origin}${path}`, max_body: CAP, ...ask }),
+    }).then(async (r) => (r.status === 200 ? r.json() : { http: r.status, text: await r.text() }));
+    const r = await Promise.race([sent, timeout(HANG_MS)]);
+    if (r === "timeout") throw new Error(`FAIL the transport never answered for ${path}`);
+    return r;
+  };
+  try {
+    const moved = await send("/redirect");
+    check(moved.status === 302 && moved.headers.location === "/target" && moved.body === "", "the sign-in transport answers a redirect as itself", moved);
+    check(!seen.some((r) => r.path === "/target"), "and sends nothing to where it points", seen);
+
+    const form = "grant_type=authorization_code&code=c";
+    const token = await send("/token", { headers: { dpop: "a.b.c", "content-type": "application/x-www-form-urlencoded" }, body: form });
+    check(token.status === 200 && token.headers["dpop-nonce"] === "nonce-2" && token.body === '{"sub":"x"}', "it reads DPoP-Nonce and the body back", token);
+    const got = seen.find((r) => r.path === "/token");
+    check(got.method === "POST" && got.headers.dpop === "a.b.c" && got.body === form, "it sends the DPoP proof and the form", got);
+    check(got.headers["content-type"] === "application/x-www-form-urlencoded" && /^Clax\//.test(got.headers["user-agent"] ?? ""), "with the content type given and Clax's user agent", got);
+
+    const full = await send("/at-cap");
+    check(full.status === 200 && full.body.length === CAP, "a body of the cap's size is read whole", { status: full.status, length: full.body?.length });
+    for (const path of ["/declared", "/endless"]) {
+      const big = await send(path);
+      check(big.error === "TooLarge", `a body past the cap is TooLarge without its end (${path})`, big);
+      await until(`the transport lets go of ${path}`, () => !open.has(path));
+    }
+    console.log("ok   and its stream is canceled there");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
 async function main() {
   const t0 = Date.now();
   await build();
@@ -70,6 +157,7 @@ async function main() {
     check(memory.journal_mode === "memory", "journal_mode=MEMORY is kept", memory);
     const big = await call(w.base, "POST", "/fill?mb=17");
     check(big.status === 500 && /full/i.test(String(big.body)), "a 17 MiB transaction fails at the 16 MiB cap", big);
+    await transport(w.base);
     const before = await ok(w.base, "GET", "/stats?check=1");
     check(
       before.integrity_check === "ok" && before.notes === 3 && before.blobs === 32 && before.journal_mode === "memory",
@@ -105,7 +193,7 @@ async function main() {
       const refused = r.status === 401 && r.body?.error?.code === "no_credential";
       check(refused || r.status === 404 || r.status === 405, `without test routes ${method} /do/wasm-test${path} is not the spike's`, r);
     }
-    for (const [method, path] of [["GET", "/_worker/alarm"], ["POST", "/_worker/hibernate"], ["GET", "/_worker/sandbox"], ["GET", "/_worker/clax-shell/abcdefghjkmn"], ["POST", "/_worker/clax-shell/abcdefghjkmn/forget"]]) {
+    for (const [method, path] of [["GET", "/_worker/alarm"], ["POST", "/_worker/hibernate"], ["GET", "/_worker/sandbox"], ["GET", "/_worker/clax-shell/abcdefghjkmn"], ["POST", "/_worker/clax-shell/abcdefghjkmn/forget"], ["POST", "/_worker/atproto-fetch"]]) {
       const r = await fetch(`${w.base}${path}`, { method, headers: { authorization: "Bearer any" } });
       // Clax's own router answers: the made-up token is refused before any
       // route (401), as a real one finds no such route (404 or 405).

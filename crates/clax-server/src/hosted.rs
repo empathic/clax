@@ -261,13 +261,17 @@ pub(crate) fn reel_elsewhere(s: &AppState, file: &str) -> Option<String> {
     }
 }
 
-/// `GET /api/hosted/me` → `{origin, setup_open, github, signed_in, member,
-/// person, legal}`; `member` is whether the session is a member's (the
-/// owner's or a connected person's, [`SessionViewer::member`]): only then
-/// does `/` open the gallery, which the gate sends a guest and a browser
-/// with no session to the landing page from. `legal` is null when the
-/// instance shows no documents, else `{terms_url, privacy_url, version,
-/// agreed}`, `agreed` null for a guest or no session.
+/// `GET /api/hosted/me` → `{origin, setup_open, connections, github,
+/// signed_in, member, person, legal}`; `connections` lists the ways to sign
+/// in, in the order to offer them, `[{id, protocol, label, needs_handle}]`
+/// (empty: none is offered), and `github` whether GitHub's is among them
+/// (kept for clients older than `connections`); `member` is whether the
+/// session is a member's (the owner's or a connected person's,
+/// [`SessionViewer::member`]): only then does `/` open the gallery, which
+/// the gate sends a guest and a browser with no session to the landing page
+/// from. `legal` is null when the instance shows no documents, else
+/// `{terms_url, privacy_url, version, agreed}`, `agreed` null for a guest
+/// or no session.
 async fn me(
     State(s): State<AppState>,
     Extension(r): Extension<HostedRequest>,
@@ -302,7 +306,8 @@ async fn me(
         Json(json!({
             "origin": h.origin,
             "setup_open": open,
-            "github": h.github.is_some(),
+            "connections": h.connections.views(),
+            "github": h.connections.get(clax_store::identities::GITHUB).is_some(),
             "signed_in": r.session.is_some(),
             "member": r.session.as_ref().is_some_and(SessionViewer::member),
             "person": r.session.as_ref().map(person_view),
@@ -1086,7 +1091,9 @@ struct ShareBody {
 /// GitHub sign-in (`pending`). 400 `invalid_args` for no subject, both, or
 /// another access; 400 `invalid_login` or `unknown_person` (the owner is
 /// someone to share with); 404 for no such artifact or one the caller may not
-/// read; 403 `forbidden` for anyone else who may not share it.
+/// read; 403 `forbidden` for anyone else who may not share it; 409
+/// `github_sign_in_off` for a login where no one signs in with GitHub,
+/// whose share could never open, so nothing is kept.
 async fn put_share(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -1113,6 +1120,16 @@ async fn put_share(
             ));
         }
     };
+    if matches!(to, ShareTo::GitHub(_)) && !crate::routes::queues::github_sign_in(&s) {
+        s.store_call(move |st| sharer(st, &who, &aid))
+            .await
+            .map_err(forbidden_code)?;
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "github_sign_in_off",
+            "no one signs in to this Clax with GitHub, so a GitHub login added here would never open this artifact: share it with a person here instead",
+        ));
+    }
     let page = aid.clone();
     let share = s
         .store_call(move |st| {
@@ -1294,8 +1311,11 @@ async fn public_list(State(s): State<AppState>) -> Result<Response, ApiError> {
 
 /// A sign-in page (`/join/<code>`, `/signin[/<code>]`, `/device`): the
 /// gallery's entry, which shows it by its path with its first-load data
-/// ([`crate::shell::auth_page`]), sending no referrer (its URL holds a
-/// code). `/signin?next=<path>` in a browser signed in as a member
+/// ([`crate::shell::auth_page`]), sending no other origin a referrer (its
+/// URL may hold a code). `/signin` and `/device` send their own origin one
+/// (`same-origin`; the others `no-referrer`): their form posts to
+/// `/auth/{connection}`, and a browser posts a form of a `no-referrer` page
+/// with `Origin: null`, which the gate refuses. `/signin?next=<path>` in a browser signed in as a member
 /// redirects there (`303`), where the page would go itself
 /// ([`crate::shell::signin::signed_in_next`]); a guest's is the page, so
 /// its Sign in is not sent back where it came from.
@@ -1326,10 +1346,12 @@ async fn signin_page(
     }
     let i = instance.as_ref().map(|Extension(i)| &**i);
     let mut res = crate::shell::auth_page(&s, i, &uri, &extensions, &req).await?;
-    res.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    let referrer = match uri.path() {
+        "/signin" | "/signin/" | "/device" => "same-origin",
+        _ => "no-referrer",
+    };
+    res.headers_mut()
+        .insert(header::REFERRER_POLICY, HeaderValue::from_static(referrer));
     Ok(res)
 }
 
@@ -1649,10 +1671,17 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/hosted/public", get(public_list))
         .route("/device", get(signin_page))
-        .route("/auth/github", get(crate::github::start))
         .route(
-            clax_http::github::CALLBACK_PATH,
-            get(crate::github::callback),
+            "/oauth/client-metadata.json",
+            get(crate::connections::client_metadata),
+        )
+        .route(
+            "/auth/{connection}",
+            get(crate::connections::start).post(crate::connections::start_by_form),
+        )
+        .route(
+            "/auth/{connection}/callback",
+            get(crate::connections::callback),
         )
         .route(SELF_REVOKE_PATH, delete(revoke_own_token))
         .route("/api/hosted/device/code", post(device_code))
@@ -1679,7 +1708,6 @@ mod tests {
             let arg = call.split(',').next().unwrap().trim();
             let path = match arg.strip_prefix('"') {
                 Some(p) => p.trim_end_matches('"'),
-                None if arg.ends_with("CALLBACK_PATH") => clax_http::github::CALLBACK_PATH,
                 None if arg.ends_with("SELF_REVOKE_PATH") => clax_http::hosted::SELF_REVOKE_PATH,
                 None => panic!("a route at an unknown constant: {arg}"),
             };

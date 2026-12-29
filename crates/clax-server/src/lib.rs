@@ -144,10 +144,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod bot;
 pub mod catalog;
+pub mod connections;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod core;
 mod framing;
-pub mod github;
 pub mod hosted;
 pub mod integrations;
 pub mod linked;
