@@ -109,4 +109,17 @@ build:ci --disk_cache=
 # fifteen (bazel/cargo.bzl): a test that hangs must not use up the job.
 test:ci --test_timeout=300
 
+# --config=barnburner: Empathic's shared build cache. `cache` (the address
+# and whose results they are) and the credentials come from a member's own
+# ~/.config/barnburner/bazelrc. Their user.bazelrc imports that file and
+# turns this config on (AGENTS.md, "Builds, tests and gates on macOS");
+# nobody else's build uses these lines. An unreachable cache never fails a
+# build.
+build:barnburner --config=cache
+build:barnburner --remote_local_fallback
+build:barnburner --incompatible_remote_local_fallback_for_remote_cache
+build:barnburner --remote_timeout=120
+build:barnburner --remote_cache_compression
+build:barnburner --remote_max_connections=8
+
 try-import %workspace%/user.bazelrc
