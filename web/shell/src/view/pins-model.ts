@@ -33,15 +33,16 @@ export function attachedThreads(threads: Thread[], resolved: Record<string, Anch
 }
 
 /** A pin's colour: `person` (the people colour) only while its thread waits
- * on a person (unsent, answered by an agent, or its delivery stalled on a
- * person); `agent` (neutral) while an agent has it or a version addressed
- * it; `done` (grey) once resolved. A thread's number chip beside a state
+ * on a person (unsent, answered by an agent, its delivery stalled on a
+ * person, or an agent's own thread that asks something); `agent` (neutral)
+ * while an agent has it, a version addressed it, or an agent's own thread
+ * asks nothing; `done` (grey) once resolved. A thread's number chip beside a state
  * pill is neutral whatever this says: the pill alone asks. */
 export type PinTone = "person" | "agent" | "done";
 export function pinTone(s: ThreadState): PinTone {
   switch (s.kind) {
-    case "unsent": case "answered": case "stalled": return "person";
-    case "with-agent": case "addressed": return "agent";
+    case "unsent": case "answered": case "stalled": case "asked": return "person";
+    case "with-agent": case "addressed": case "noted": return "agent";
     case "resolved": return "done";
   }
 }

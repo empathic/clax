@@ -6020,13 +6020,21 @@ lists what happened, newest first under day headings: each version with
 its note, the comments made, sent, replied to and resolved. Each thread is
 one row under the newest line about it, with its state at the right
 ("✓ v5" for addressed, "Send" for unsent, "Reply" when an agent answered
-without a version, "sent" or "working" while an agent has it); a row opens
+without a version, "sent" or "working" while an agent has it, "note" or
+"needs answer" for an agent's own thread, below); a row opens
 into the thread's card. Earlier days fold to a summary line that still
 shows their pending threads. A grey band on the sidebar's outer edge
 shows how many threads were pending after each line, the part waiting on a
 person in orange. A thread is pending until a version addresses it or it
 is resolved; one a version addressed stays open, and is pending again when
-a person replies. The Threads tab is the thread list, with the "Addressed
+a person replies. A thread an agent opened, where an agent had the last
+word, is pending but waits on a person only while a question asked in it
+(`ask` with its `thread_id`, see "Agent questions") is open: a question
+written in a comment's text alone does not count, and neither does one
+answered, skipped or withdrawn. A question is also withdrawn when its
+session ends. While a question in it is open, such a thread is pending and
+waits on a person also after a version addressed it. A person's own reply in it
+counts as in any thread. The Threads tab is the thread list, with the "Addressed
 in v5" group and the Open, Detached and Resolved sections. Hidden while
 docked left or right on a screen wider than a phone, the sidebar leaves a
 56 px strip on that edge with the pending count, how many need the

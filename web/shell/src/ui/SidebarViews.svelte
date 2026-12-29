@@ -25,6 +25,7 @@
   import type { PinsSwitch } from "../view/pins-model";
   import { timeline } from "../view/timeline-model";
   import { type Working, sameNames } from "../view/working-model";
+  import { asking } from "./asking.svelte";
   import type { SidebarView } from "./sidebar-view.svelte";
   import Timeline from "./Timeline.svelte";
 
@@ -61,7 +62,8 @@
   const me = $derived(p.me);
   let lastNames: ReadonlyMap<string, string> | undefined;
   const names = $derived((lastNames = sameNames(lastNames, p.names)));
-  const tl = $derived(timeline({ threads, versions, working, me, names }));
+  const asked = $derived(asking.threads);
+  const tl = $derived(timeline({ threads, versions, working, me, names, asked }));
   const detached = $derived(new Set(p.detached.map(t => t.id)));
   const VIEWS = ["timeline", "threads"] as const;
   const LABELS = { timeline: "Timeline", threads: "Threads" };
