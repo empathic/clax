@@ -103,7 +103,8 @@ describe("the questions in the artifact view", () => {
     expect(document.querySelector(".inbox-link")).toBeNull();
     expect(document.title).toBe("(4) Quarterly Review");
     expect(document.querySelectorAll(".sidebar .questions-slot .qcard")).toHaveLength(1);
-    expect(document.documentElement.hasAttribute("data-questions")).toBe(true);
+    // Asked in no thread: marked, naming none.
+    expect(document.documentElement.getAttribute("data-questions")).toBe("");
     expect([...stream.on.keys()].sort()).toEqual(["inbox", "questions"]);
     // The sidebar mounts again (the panel was closed and opened): its new slot is filled.
     document.querySelector(".sidebar")!.innerHTML = `<div class="questions-slot"></div>`;
@@ -146,6 +147,15 @@ describe("the questions in the artifact view", () => {
     // A card removed takes its questions with it, and stopping empties the rest.
     late.remove();
     await settle();
+    // The page's mark names the threads with an open question, and drops one as its question closes.
+    const mark = () => document.documentElement.getAttribute("data-questions");
+    expect(mark()).toBe("t1");
+    for (const status of ["answered", "declined", "withdrawn"] as const) {
+      flush(() => stream.on.get("questions")!({ type: "question", question: { ...inT, id: `Q-${status}`, thread: { id: "t2", open: true } } }));
+      expect(mark()).toBe("t1 t2");
+      flush(() => stream.on.get("questions")!({ type: "question", question: { ...inT, id: `Q-${status}`, thread: { id: "t2", open: true }, status } }));
+      expect(mark()).toBe("t1");
+    }
     stop();
     flush();
     expect(document.querySelector(".thread-q-slot .qcard")).toBeNull();

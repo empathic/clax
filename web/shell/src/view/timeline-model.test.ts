@@ -24,8 +24,8 @@ const version = (n: number, at: string, addresses: string[] = [], note: string |
   ({ artifact_id: "a", n, label: null, created_at: at, files: {}, agent_harness: "claude", note, addresses });
 const send = (batch_id: string, sent_at: string, size: number, note: string | null = null, sent_by = "Alex") => ({ batch_id, size, note, sent_by, sent_at });
 const v1 = version(1, AT(0));
-const run = (threads: Thread[], versions: Version[] = [v1], more: { working?: Working[]; me?: Viewer | null } = {}) =>
-  timeline({ threads, versions, working: more.working ?? [], me: "me" in more ? more.me : me });
+const run = (threads: Thread[], versions: Version[] = [v1], more: { working?: Working[]; me?: Viewer | null; asked?: ReadonlySet<string> } = {}) =>
+  timeline({ threads, versions, working: more.working ?? [], me: "me" in more ? more.me : me, asked: more.asked });
 const shape = (tl: Timeline) => tl.lines.map(l => [l.kind, l.ids, l.here, l.pending, l.waiting]);
 const V1 = ["version", [], [], 0, 0];
 
@@ -272,6 +272,67 @@ describe("timeline", () => {
   });
 });
 
+describe("a thread an agent opened", () => {
+  const opened = (id: string, rest: Comment[] = [], o: Partial<Thread> = {}) => thread(id, { comments: [C(`${id}.1`, "agent", AT(1)), ...rest], ...o });
+  const asked = new Set(["a"]);
+
+  it("is pending and waits on no one while no question in it is open, whatever its text", () => {
+    const tl = run([thread("a", { comments: [{ ...C("a.1", "agent", AT(1)), body: "Is this right?" }] })]);
+    expect(shape(tl)).toEqual([V1, ["made", ["a"], ["a"], 1, 0]]);
+    expect(tl.stateOf.get("a")).toEqual({ kind: "noted" });
+    expect(tl.pending).toEqual(["a"]);
+    expect(tl.waiting).toEqual([]);
+  });
+
+  it("waits on a person while an agent's question in it is open, in the present only, and not once that closes", () => {
+    const a = opened("a");
+    const tl = run([a], [v1], { asked });
+    expect(tl.stateOf.get("a")).toEqual({ kind: "asked" });
+    expect(tl.pending).toEqual(["a"]);
+    expect(tl.waiting).toEqual(["a"]);
+    expect(tl.lines.at(-1)).toMatchObject({ pending: 1, waiting: 0 });
+    expect(run([a], [v1], { asked: new Set() }).waiting).toEqual([]);
+    // A question in one thread is not another's.
+    expect(run([a, opened("b")], [v1], { asked }).waiting).toEqual(["a"]);
+  });
+
+  it("reads the same when it or a second agent comments on it", () => {
+    const a = opened("a", [C("a.2", "agent", AT(2)), C("a.3", "agent", AT(3), "codex")]);
+    expect(run([a]).stateOf.get("a")).toEqual({ kind: "noted" });
+    expect(run([a], [v1], { asked }).waiting).toEqual(["a"]);
+  });
+
+  it("follows a person's reply as any thread does, until an agent has the last word again", () => {
+    const reply = C("a.2", "viewer", AT(2), "Alex"), sent = { sent_to_agent: true, sends: [send("b1", AT(3), 1)] };
+    expect(run([opened("a", [reply])]).stateOf.get("a")).toEqual({ kind: "unsent" });
+    expect(run([opened("a", [reply], sent)]).stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
+    expect(run([opened("a", [reply], sent)], [v1], { asked }).stateOf.get("a")).toEqual({ kind: "asked" });
+    const answered = opened("a", [reply, C("a.3", "agent", AT(4))], sent);
+    expect(run([answered]).waiting).toEqual([]);
+    expect(run([answered], [v1], { asked }).waiting).toEqual(["a"]);
+  });
+
+  it("waits on a person once a version addressed it only while a question in it is open, and on no one once resolved", () => {
+    const done = opened("a", [], { status: "resolved", resolved_by: "viewer:p_me", resolved_at: AT(3) });
+    expect(run([done], [v1], { asked }).stateOf.get("a")).toEqual({ kind: "resolved" });
+    const addressed = opened("a", [], { addressed_in: [2] }), versions = [v1, version(2, AT(3), ["a"])];
+    expect(run([addressed], versions).stateOf.get("a")).toEqual({ kind: "addressed", v: 2 });
+    const tl = run([addressed], versions, { asked });
+    expect(tl.stateOf.get("a")).toEqual({ kind: "asked" });
+    expect([tl.pending, tl.waiting]).toEqual([["a"], ["a"]]);
+    // The history keeps the address.
+    expect(tl.lines.at(-1)).toMatchObject({ pending: 0, waiting: 0 });
+    // A person's thread stays addressed.
+    expect(run([thread("a", { addressed_in: [2] })], versions, { asked }).stateOf.get("a")).toEqual({ kind: "addressed", v: 2 });
+  });
+
+  it("changes nothing for a person's thread: an agent's answer waits on them, with a question open or not", () => {
+    const theirs = thread("a", { comments: [C("a.1", "viewer", AT(1)), C("a.2", "agent", AT(2))], sent_to_agent: true });
+    for (const q of [undefined, asked]) expect(run([theirs], [v1], { asked: q }).stateOf.get("a")).toEqual({ kind: "answered", agent: "@claude" });
+    expect(run([thread("a", { sent_to_agent: true })], [v1], { asked }).waiting).toEqual([]);
+  });
+});
+
 const L = (o: Partial<Line>): Line => ({ key: "k", at: AT(1), kind: "made", who: "Mia", agent: false, mine: false, ids: ["a"], here: [], pending: 0, waiting: 0, ...o });
 
 describe("lineText", () => {
@@ -329,6 +390,8 @@ describe("rowStatus", () => {
       [{ kind: "stalled", why: "declined" }, "declined", true, "act"],
       [{ kind: "stalled", why: "no_access" }, "no access", true, "act"],
       [{ kind: "stalled", why: "agent_ended" }, "no agent", true, "act"],
+      [{ kind: "noted" }, "note", false, "quiet"],
+      [{ kind: "asked" }, "needs answer", true, "act"],
     ];
     expect(cases.map(([s]) => { const { text, act, tone } = rowStatus(s); return { text, act, tone }; })).toEqual(cases.map(([, text, act, tone]) => ({ text, act, tone })));
     // Each says what it means in its title; an unsent thread says how to send it.
@@ -336,7 +399,7 @@ describe("rowStatus", () => {
     expect(rowStatus({ kind: "unsent" }).hint).toBe("No agent has this thread yet. Send it below, or mention one with @");
     expect(rowStatus({ kind: "answered", agent: "@claude" }).hint).toBe("@claude answered. It waits on your reply");
     expect(cases.map(([s]) => [isPending(s), isWaiting(s)])).toEqual([
-      [false, false], [true, true], [true, true], [true, false], [true, false], [false, false], [true, true], [true, true], [true, true], [true, true],
+      [false, false], [true, true], [true, true], [true, false], [true, false], [false, false], [true, true], [true, true], [true, true], [true, true], [true, false], [true, true],
     ]);
   });
 });

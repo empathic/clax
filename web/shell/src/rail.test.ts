@@ -485,6 +485,22 @@ describe("the sidebar island with the panel closed", () => {
     m.unmount();
   });
 
+  it("counts a thread an agent opened as needing the viewer only while <html data-questions> names it", async () => {
+    const { m } = island([{ ...thread, comments: [{ ...thread.comments[0], author_kind: "agent", author_name: "claude", via_harness: "claude-code" }] }]);
+    const button = await strip(m);
+    const reads = (label: string) => vi.waitFor(() => { flush(); expect(button.getAttribute("aria-label")).toBe(label); });
+    await reads("Expand activity: 1 pending");
+    try {
+      // A question in another thread, then one in this one.
+      document.documentElement.setAttribute("data-questions", "tr2");
+      await reads("Expand activity: 1 pending, a question for you");
+      document.documentElement.setAttribute("data-questions", "tr1 tr2");
+      await reads("Expand activity: 1 pending, 1 needs you, a question for you");
+    } finally { document.documentElement.removeAttribute("data-questions"); }
+    await reads("Expand activity: 1 pending");
+    m.unmount();
+  });
+
   it("shows no strip docked at the bottom", () => {
     document.documentElement.dataset.drawer = "bottom";
     const bottom = island();

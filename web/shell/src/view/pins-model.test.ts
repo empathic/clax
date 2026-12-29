@@ -36,6 +36,8 @@ describe("pinTone", () => {
     expect(pinTone({ kind: "unsent" })).toBe("person");
     expect(pinTone({ kind: "answered", agent: "claude" })).toBe("person");
     expect(pinTone({ kind: "stalled", why: "withheld" })).toBe("person");
+    expect(pinTone({ kind: "asked" })).toBe("person");
+    expect(pinTone({ kind: "noted" })).toBe("agent");
     expect(pinTone({ kind: "with-agent", working: true })).toBe("agent");
     expect(pinTone({ kind: "with-agent", working: false })).toBe("agent");
     expect(pinTone({ kind: "addressed", v: 2 })).toBe("agent");
