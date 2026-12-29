@@ -291,7 +291,7 @@ crate.spec(default_features = False, features = [], package = "yoke-derive", rep
 crate.spec(default_features = False, features = ["simd"], package = "zerocopy", repositories = ["crates_wasm"], version = "=0.8.59")
 crate.spec(default_features = False, features = ["alloc", "derive"], package = "zerofrom", repositories = ["crates_wasm"], version = "=0.1.8")
 crate.spec(default_features = False, features = [], package = "zerofrom-derive", repositories = ["crates_wasm"], version = "=0.1.8")
-crate.spec(default_features = False, features = [], package = "zeroize", repositories = ["crates_wasm"], version = "=1.9.0")
+crate.spec(default_features = False, features = ["alloc"], package = "zeroize", repositories = ["crates_wasm"], version = "=1.9.0")
 crate.spec(default_features = False, features = ["alloc", "yoke", "zerofrom"], package = "zerotrie", repositories = ["crates_wasm"], version = "=0.2.5")
 crate.spec(default_features = False, features = ["alloc", "derive", "yoke"], package = "zerovec", repositories = ["crates_wasm"], version = "=0.11.8")
 crate.spec(default_features = False, features = [], package = "zerovec-derive", repositories = ["crates_wasm"], version = "=0.11.6")
