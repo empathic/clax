@@ -1,0 +1,10 @@
+# The local loop's overrides (scripts/local.sh): the driver built without
+# Antithesis instrumentation, its SDK's assertions written to a file, its
+# eventually off unless the loop asks for it.
+services:
+  driver:
+    image: clax-fleet-driver:coverage
+    environment:
+      ANTITHESIS_SDK_LOCAL_OUTPUT: /tmp/sdk.jsonl
+      DRIVER_EVENTUALLY: ${DRIVER_EVENTUALLY:-off}
+      DRIVER_EVENTUALLY_AFTER_SECS: ${DRIVER_EVENTUALLY_AFTER_SECS:-}

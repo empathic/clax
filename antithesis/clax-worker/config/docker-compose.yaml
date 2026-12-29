@@ -1,0 +1,35 @@
+# The hosted Worker and its workload driver, for Antithesis and the local
+# loop (antithesis/README.md). One Worker is one hosted instance; each
+# clax's site is `<ID>.localhost:8787` on it.
+services:
+  worker:
+    image: clax-worker:antithesis
+    container_name: worker
+    hostname: worker
+    environment:
+      WORKER_VAR_HOSTED: "1"
+      WORKER_VAR_PUBLIC_ORIGIN: "http://localhost:8787"
+      WORKER_VAR_SITE_DOMAIN: "localhost"
+      # Test-only values: the stack is reachable from the driver alone.
+      WORKER_VAR_SETUP_SECRET: "antithesis worker setup secret"
+      WORKER_VAR_CLAX_TOKEN: "antithesis-worker-owner-token-0123456789abcdef"
+      WORKER_VAR_CLAX_TEST_ROUTES: "1"
+      # A batch of page views is due soon after its first view.
+      WORKER_VAR_CLAX_TEST_ANALYTICS_BATCH_MS: "200"
+    volumes:
+      - state:/state
+    stop_grace_period: 20s
+
+  driver:
+    image: clax-fleet-driver:antithesis
+    container_name: driver
+    hostname: driver
+    command: ["/usr/local/bin/worker"]
+    environment:
+      WORKER: "http://worker:8787"
+      WORKER_HOST: "localhost:8787"
+      SETUP_SECRET: "antithesis worker setup secret"
+      CLAX_TOKEN: "antithesis-worker-owner-token-0123456789abcdef"
+
+volumes:
+  state:
