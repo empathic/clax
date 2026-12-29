@@ -32,10 +32,10 @@
 //!    lowercase letter and an uppercase letter after its first character
 //!    (so `Basic authentication` and `Bearer Authentication` are prose).
 //!    The token is replaced; the scheme and the spaces stay.
-//! 2. **Clax tokens**: `cx`, one lowercase letter and `_` (`cxq_`,
-//!    `cxr_`, …), starting a word that `_` does not precede either,
-//!    followed by at least 16 base64url characters. The whole token is
-//!    replaced.
+//! 2. **Clax tokens**: `cx`, one or two lowercase letters and `_` (`cxq_`,
+//!    `cxr_`, `cxaa_`, …), starting a word that `_` does not precede
+//!    either, followed by at least 16 base64url characters. The whole
+//!    token is replaced.
 //! 3. **JWT-shaped strings**: three maximal runs of at least 8 base64url
 //!    characters joined by `.`, the first starting with `eyJ` and not
 //!    preceded by a base64url character. The whole string is replaced.
@@ -330,16 +330,19 @@ fn bearer(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((start, run_end(b, body, |c| c == b'=')))
 }
 
-/// Rule 2: a `cx?_` token.
+/// Rule 2: a `cx?_` or `cx??_` token.
 fn clax_token(b: &[u8], i: usize) -> Option<(usize, usize)> {
-    if !word_start(b, i) || (i > 0 && b[i - 1] == b'_') || b.len() < i + 4 {
+    if !word_start(b, i) || (i > 0 && b[i - 1] == b'_') || !b[i..].starts_with(b"cx") {
         return None;
     }
-    if !(b[i] == b'c' && b[i + 1] == b'x' && b[i + 2].is_ascii_lowercase() && b[i + 3] == b'_') {
+    let letters = i + 2;
+    let mark = run_end(b, letters, |c| c.is_ascii_lowercase());
+    if !(1..=2).contains(&(mark - letters)) || b.get(mark) != Some(&b'_') {
         return None;
     }
-    let end = run_end(b, i + 4, is_b64url);
-    (end - (i + 4) >= 16).then_some((i, end))
+    let secret = mark + 1;
+    let end = run_end(b, secret, is_b64url);
+    (end - secret >= 16).then_some((i, end))
 }
 
 /// Rule 3: a JWT-shaped string.
@@ -503,6 +506,35 @@ mod tests {
         }
     }
 
+    /// Prefixes of one letter and of two; `scrub.test.ts` holds the same
+    /// list.
+    const TOKEN_PREFIXES: &[&str] = &[
+        "cxa_", "cxb_", "cxc_", "cxd_", "cxe_", "cxf_", "cxg_", "cxi_", "cxl_", "cxm_", "cxo_",
+        "cxp_", "cxq_", "cxr_", "cxs_", "cxv_", "cxaa_", "cxbb_",
+    ];
+
+    #[test]
+    fn a_token_of_every_prefix_is_replaced_wherever_it_stands() {
+        for p in TOKEN_PREFIXES {
+            let t = format!("{p}AbCdEfGhIjKlMnOp");
+            for (before, after) in [
+                ("", ""),
+                ("a line with ", " in it"),
+                ("https://clax.example/open/", ""),
+                ("https://clax.example/open#", ""),
+                ("Authorization: Clax-Extension ", ""),
+                ("cookie: clax_viewer=", "; theme=dark"),
+                ("x-clax-session-secret: ", ""),
+            ] {
+                assert_eq!(
+                    scrub(&format!("{before}{t}{after}")),
+                    format!("{before}{REDACTED}{after}"),
+                    "{p} after {before:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn scrub_borrows_when_nothing_matches() {
         assert!(matches!(scrub("ok"), Cow::Borrowed(_)));
@@ -513,7 +545,8 @@ mod tests {
     #[test]
     fn patterns_cut_short_or_beside_multibyte_text_scrub_safely() {
         for s in [
-            "cx", "cxq_", "Bearer", "Bearer ", "a@", "@x.io", "token", "token=", "‹", "a.b.",
+            "cx", "cxq", "cxq_", "cxaa", "cxaa_", "Bearer", "Bearer ", "a@", "@x.io", "token",
+            "token=", "‹", "a.b.",
         ] {
             assert_eq!(scrub(s), s);
         }

@@ -22,8 +22,28 @@ describe("scrub", () => {
     }
   });
 
+  // Prefixes of one letter and of two; crates/clax-core/src/scrub.rs holds
+  // the same list.
+  const TOKEN_PREFIXES = [
+    "cxa_", "cxb_", "cxc_", "cxd_", "cxe_", "cxf_", "cxg_", "cxi_", "cxl_", "cxm_", "cxo_",
+    "cxp_", "cxq_", "cxr_", "cxs_", "cxv_", "cxaa_", "cxbb_",
+  ];
+
+  it.each(TOKEN_PREFIXES)("a token with the prefix %s is replaced wherever it stands", (p) => {
+    const token = `${p}AbCdEfGhIjKlMnOp`;
+    for (const [before, after] of [
+      ["", ""],
+      ["a line with ", " in it"],
+      ["https://clax.example/open/", ""],
+      ["https://clax.example/open#", ""],
+      ["Authorization: Clax-Extension ", ""],
+      ["cookie: clax_viewer=", "; theme=dark"],
+      ["x-clax-session-secret: ", ""],
+    ]) expect(scrub(`${before}${token}${after}`), `after ${before}`).toBe(`${before}${REDACTED}${after}`);
+  });
+
   it("scrubs patterns cut short or beside multibyte text safely", () => {
-    for (const s of ["cx", "cxq_", "Bearer", "Bearer ", "a@", "@x.io", "token", "token=", "‹", "a.b."]) expect(scrub(s)).toBe(s);
+    for (const s of ["cx", "cxq", "cxq_", "cxaa", "cxaa_", "Bearer", "Bearer ", "a@", "@x.io", "token", "token=", "‹", "a.b."]) expect(scrub(s)).toBe(s);
     expect(scrub("token=é")).toBe(`token=${REDACTED}`);
     expect(scrub("é token=x é")).toBe(`é token=${REDACTED} é`);
     expect(scrub("ünï@exämple.com")).toBe("ünï@exämple.com");

@@ -804,7 +804,7 @@ Clax.overlay({
   `app` first, then `flags`, then the parts left out, then all of the
   environment but the viewport. Clax refuses unknown top-level keys.
 - Secrets are scrubbed in the browser and again on the server: bearer
-  tokens, `cx?_` tokens, JWT-shaped strings, query values,
+  tokens, `cx?_` and `cx??_` tokens, JWT-shaped strings, query values,
   `password=`/`token=`/`secret=`/`key=` values, email addresses and long
   hex or base64 runs become `‹redacted›`. `release` is not scrubbed, so a
   commit SHA survives.

@@ -5106,7 +5106,7 @@ or `owner/name` for a GitHub repository, is where the triage views link
 outside these, a wrong type, another `v` or a bad `captured_at` is 400
 `invalid_context`. The server scrubs it again (`environment.url`'s query
 values, `route`, `title` and every string in `app`): bearer and basic
-credentials, `cx?_` tokens, JWT-shaped strings, query values (of
+credentials, `cx?_` and `cx??_` tokens, JWT-shaped strings, query values (of
 `environment.url`, and of every `http://` or `https://` URL inside a
 scrubbed text), `password=`/`token=`/`secret=`/`key=` values, email addresses and long hex
 or base64 runs become `‹redacted›`. It is stored as filed and never
