@@ -248,6 +248,45 @@ fn an_npm_registration_of_the_pi_package_is_kept_through_init_and_uninit() {
     assert!(!e.root().exists(), "{v}");
 }
 
+/// With `--stop-if-installed`, a registration `init` would keep stops `init` before
+/// it changes any harness, and the error names the command that removes it.
+#[test]
+fn stop_if_installed_stops_before_any_change_when_pi_keeps_the_npm_package() {
+    let e = Env::new(&["claude", "pi"]);
+    std::fs::create_dir_all(e.p("pi")).unwrap();
+    std::fs::write(
+        e.p("pi/settings.json"),
+        r#"{"packages":["npm:@empathic/clax-pi@0.4.1"]}"#,
+    )
+    .unwrap();
+    let out = e
+        .cmd()
+        .args(["init", "--stop-if-installed"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("`pi remove npm:@empathic/clax-pi@0.4.1`"),
+        "{stderr}"
+    );
+    assert!(e.calls().is_empty(), "{:?}", e.calls());
+    assert!(!e.root().exists());
+    assert!(!e.p("ax/registrations.json").exists());
+}
+
+#[test]
+fn stop_if_installed_registers_as_init_does_when_no_registration_is_kept() {
+    let e = Env::new(&["pi"]);
+    let (ok, v) = e.json(&["init", "--agent", "pi", "--stop-if-installed"]);
+    assert!(ok, "{v}");
+    assert_eq!(status(&v, "pi"), "registered", "{v}");
+    assert_eq!(
+        e.calls(),
+        vec![format!("pi install {}/plugins/pi", e.root().display())]
+    );
+}
+
 #[test]
 fn init_only_touches_the_harnesses_asked_for() {
     let e = Env::new(&["claude", "codex", "pi"]);
