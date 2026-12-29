@@ -1,5 +1,6 @@
 .claude
 .superpowers
+local
 target
 dist
 node_modules
