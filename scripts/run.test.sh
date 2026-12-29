@@ -112,7 +112,8 @@ if _called "^pnpm\|^cargo"; then _fail "bazelisk: no native tool runs"; fi
 _try STUB_EXIT=3 -- web-test
 _expect "bazelisk: a failing run's status is handed back" 3 "0x$summary"
 _try -- --dry-run ci
-_expect "bazelisk: ci is the script CI runs" 0 "1xwould run: ./scripts/bazel-test.sh --ci$"
+_expect "bazelisk: ci is the steps CI runs" 0 "1xwould run: ./scripts/bazel-sync.sh --check$" \
+    "1xwould run: .*bazelisk test --lockfile_mode=error .*--config=lint //...$" "1xwould run: ./scripts/test-plugins.sh$"
 _try -- which
 _expect "bazelisk: which says bazel" 0 "1x^bazel: Bazelisk found"
 
@@ -167,7 +168,7 @@ _try -- web-test
 _expect "bazelisk alone: runs, silently" 0 "0xnative" "0xInstall" "0xnote"
 _try -- --dry-run check
 _expect "bazelisk alone: check runs unformatted, and says so" 0 \
-    "1xnot auto-formatting" "0xcargo fmt" "1xwould run: ./scripts/bazel-test.sh --ci$"
+    "1xnot auto-formatting" "0xcargo fmt" "1xwould run: ./scripts/bazel-sync.sh --check$"
 
 # 3. No Bazel: the native tools run, the notice comes once before and the
 #    summary once after, and the status is the command's.

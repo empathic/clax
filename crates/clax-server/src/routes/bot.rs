@@ -6,7 +6,7 @@
 //!   /api/me/bot {use_own}`, `PUT /api/me/bot/key {key}` and `DELETE
 //!   /api/me/bot/key` change their own key and answer the same. A key is
 //!   write-only: no answer carries it.
-//! - `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}`:
+//! - `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}`:
 //!   the caller's own flags, each person's defaults filled in (spec
 //!   2026-10-29-feedback-loop-design §10.3).
 //! - `GET /api/me/usage?week=<time>` → their runs and line totals of the
@@ -223,11 +223,43 @@ pub fn me_view(
         },
         "week": st.week_usage_now(person)?,
         "web": web_view(st, bot, person)?,
+        "purchase": purchase_view(st, bot, flags.claxbot_buy)?,
     });
     if let Some(code) = refused {
         v["unavailable_reason"] = json!(unavailable(code));
     }
     Ok(v)
+}
+
+/// What the instance sells: `packs`, in order, each `{id, credits_milli,
+/// amount_minor, currency, label}`; the first pack's fields are repeated
+/// at the top for a page that knows one pack. `available` while the
+/// instance sells and `may_buy` (the person's `claxbot_buy` flag).
+fn purchase_view(
+    _st: &Store,
+    bot: &clax_http::bot::Bot,
+    may_buy: bool,
+) -> clax_core::Result<Value> {
+    let pack = |p: &clax_http::bot::Pack| {
+        json!({
+            "id": p.id,
+            "credits_milli": p.credits_milli,
+            "amount_minor": p.amount_minor,
+            "currency": p.currency,
+            "label": p.label,
+        })
+    };
+    let packs = clax_http::bot::sellable_packs(&bot.packs);
+    let first = packs.first().cloned().unwrap_or_default();
+    Ok(json!({
+        "available": bot.payments.is_some() && may_buy,
+        "provider": bot.payments.as_ref().map(|p| p.name()),
+        "credits_milli": first.credits_milli,
+        "amount_minor": first.amount_minor,
+        "currency": first.currency,
+        "label": first.label,
+        "packs": packs.iter().map(pack).collect::<Vec<_>>(),
+    }))
 }
 
 /// The caller's person key on a `/api/me` route.
@@ -351,6 +383,634 @@ pub async fn key_put(
         })
         .await?;
     Ok(Json(v))
+}
+
+/// The provider this instance sells through, or 503
+/// `payments_not_configured`.
+fn payments(bot: &clax_http::bot::Bot) -> Result<clax_http::bot::Payments, ApiError> {
+    bot.payments.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payments_not_configured",
+            "this instance does not sell ClaxBot credits",
+        )
+    })
+}
+
+fn payment_failed(e: clax_http::payments::PaymentError) -> ApiError {
+    tracing::warn!(error = %e, "payment provider call failed");
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "payment_provider_error",
+        "the payment provider did not give a checkout",
+    )
+}
+
+/// `POST /api/me/bot/purchase {pack}` body: `pack` is the chosen pack's
+/// id ([`clax_http::bot::Pack::id`]), and may be left out only where one
+/// pack is sold.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PurchaseBody {
+    #[serde(default)]
+    pack: Option<String>,
+}
+
+/// The pack `id` names among `packs`, or the only one when `id` is `None`:
+/// 400 `pack_required` when several are sold and none is named, 400
+/// `unknown_pack` for an id none has. What is bought and granted is that
+/// pack's, never a number the client sent.
+fn chosen_pack<'a>(
+    packs: &'a [clax_http::bot::Pack],
+    id: Option<&str>,
+) -> clax_core::Result<&'a clax_http::bot::Pack> {
+    match (id, packs) {
+        (None, [only]) => Ok(only),
+        (None, _) => Err(CoreError::invalid(
+            "pack_required",
+            "choose which pack to buy",
+        )),
+        (Some(id), _) => packs
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::invalid("unknown_pack", "this instance sells no such pack")),
+    }
+}
+
+/// `POST /api/me/bot/purchase {pack}`: writes an order of the chosen pack for the caller
+/// ([`Store::order_for`]), makes a checkout for it and answers `{id, url}`; the browser goes to `url`, and comes
+/// back to Settings, Buy ClaxBot credits with `?purchase=<id>`, which it
+/// confirms, or with `?cancelled` when the person left without paying
+/// (on a local daemon by way of [`super::buy_return`]).
+pub async fn purchase_start(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    headers: axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
+    req: Result<Json<PurchaseBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (_caller, person) = me(&s, &d).await?;
+    let b = body(req)?;
+    let provider = payments(&s.bot)?;
+    let who = person.clone();
+    if !s.store_call(move |st| st.flags_of(&who)).await?.claxbot_buy {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "no_flag",
+            "buying ClaxBot credits is not turned on for you",
+        ));
+    }
+    if let Some(h) = &s.hosted
+        && !h.serves_purchase_terms()
+    {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "purchase_terms_off",
+            "buying ClaxBot credits is off until the purchase terms are published",
+        ));
+    }
+    // Card testing runs through checkout creation: a hosted instance
+    // limits new orders' checkouts by address (in memory) and by person
+    // and in all (the store's orders of the last hour, which hold across
+    // restarts), before any order is written or the provider asked. A
+    // reused order is not counted: it makes no new checkout.
+    let address = match &s.hosted {
+        Some(h) => Some(h.checkout_gate(&headers, &extensions)?),
+        None => None,
+    };
+    let within = s.hosted.as_ref().map(|h| h.checkout_limits());
+    let (success_url, cancel_url) =
+        super::buy_return::addresses(&s.browser_base, s.hosted.is_some());
+    let name = provider.name();
+    let bot = s.bot.clone();
+    let order = s
+        .store_call(move |st| {
+            let packs = clax_http::bot::sellable_packs(&bot.packs);
+            let terms = chosen_pack(&packs, b.pack.as_deref())?.clone();
+            st.order_for_within(
+                clax_store::orders::NewOrder {
+                    person: &person,
+                    provider: name,
+                    credits_milli: terms.credits_milli,
+                    amount_minor: terms.amount_minor,
+                    currency: &terms.currency,
+                    label: &terms.label,
+                },
+                within,
+            )
+        })
+        .await?;
+    let order = match (order, &s.hosted) {
+        (Ok((order, made)), h) => {
+            if let (true, Some(h), Some(a)) = (made, h, address) {
+                h.checkout_started(a);
+            }
+            order
+        }
+        (Err(clax_store::orders::OrderLimit::Person { retry_after_s }), Some(h)) => {
+            return Err(h.checkout_person_limited(retry_after_s));
+        }
+        (Err(clax_store::orders::OrderLimit::Overall { started }), Some(h)) => {
+            return Err(h.checkout_ceiling(started));
+        }
+        (Err(_), None) => unreachable!("only a hosted daemon limits orders"),
+    };
+    let new = clax_http::payments::NewCheckout {
+        person: order.person,
+        credits_milli: order.credits_milli,
+        amount_minor: order.amount_minor,
+        currency: order.currency,
+        label: order.label,
+        success_url,
+        cancel_url,
+        order: order.id.clone(),
+    };
+    let made = clax_rt::sendable(provider.create_checkout(&new)).await;
+    use clax_http::payments::PaymentError as E;
+    // No answer leaves the order as it is, to be asked for again under the
+    // same key, as do a 409 (another request under it is in progress) and
+    // a 429 (too many requests: this one was not taken).
+    let refused = match &made {
+        Err(
+            E::Transport(_)
+            | E::Refused {
+                status: 409 | 429, ..
+            },
+        )
+        | Ok(_) => false,
+        Err(_) => true,
+    };
+    let (id, at) = (order.id, made.as_ref().ok().map(|c| c.id.clone()));
+    s.store_call(move |st| match at {
+        Some(at) => st.order_opened(&id, &at),
+        None if refused => st.order_refused(&id),
+        None => Ok(()),
+    })
+    .await?;
+    let c = made.map_err(payment_failed)?;
+    let url = c.url.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "payment_provider_error",
+            "the payment provider gave no page for the checkout",
+        )
+    })?;
+    Ok(Json(json!({"id": c.id, "url": url})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmBody {
+    id: String,
+}
+
+/// `POST /api/me/bot/purchase/confirm {id}`: reads checkout `id` back
+/// from the provider and, if it is paid and was made for the caller,
+/// records the purchase against its order (once, however often this is
+/// called). Answers the
+/// `me` view with `recorded` (whether this call recorded it). 402
+/// `not_paid` while the provider holds no payment; 403 `not_yours` for
+/// another person's checkout; 400 `unknown_order` or `order_mismatch` for
+/// one that is not the order's. What is granted is what was ordered, never
+/// what the request says.
+pub async fn purchase_confirm(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+    _o: SameOrigin,
+    audit: DeferredAudit,
+    req: Result<Json<ConfirmBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (caller, person) = me(&s, &d).await?;
+    let b = body(req)?;
+    let provider = payments(&s.bot)?;
+    // Stripe: https://docs.stripe.com/checkout/fulfillment (the return page re-reads the session)
+    let c = clax_rt::sendable(provider.checkout(&b.id))
+        .await
+        .map_err(payment_failed)?;
+    if c.person.as_deref() != Some(person.as_str()) {
+        return Err(ApiError::forbidden(
+            "not_yours",
+            "this checkout was not made for you",
+        ));
+    }
+    if !c.paid {
+        return Err(ApiError::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "not_paid",
+            "the payment is not complete",
+        ));
+    }
+    let unreadable = || {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "payment_provider_error",
+            "the paid checkout does not say what it grants",
+        )
+    };
+    let order = c.order.clone().ok_or_else(unreadable)?;
+    let credits_milli = c.credits_milli.ok_or_else(unreadable)?;
+    let amount_minor = c.amount_minor.ok_or_else(unreadable)?;
+    let currency = c.currency.clone().ok_or_else(unreadable)?;
+    let (name, bot) = (provider.name(), s.bot.clone());
+    let v = s
+        .store_call(move |st| {
+            let ctx = audit.resolve(st)?;
+            let recorded = st.record_paid_order(
+                &ctx,
+                &order,
+                clax_store::credits::NewPurchase {
+                    person: &person,
+                    provider: name,
+                    provider_ref: &c.id,
+                    credits_milli,
+                    amount_minor,
+                    currency: &currency,
+                },
+            )?;
+            keep_paid_intent(st, &order, c.payment_intent.as_deref());
+            let mut v = me_view(st, &bot, &who, &caller, &person)?;
+            v["recorded"] = json!(recorded);
+            v["granted_milli"] = json!(credits_milli);
+            Ok(v)
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+/// `POST /_clax/stripe/webhook`: the payment provider's signed event. Its
+/// signature is its only credential (it is open to the hosted gate like
+/// the other `/_clax/` paths), checked over the raw body against the
+/// secret in [`Bot::webhook_secret`] and the instance's clock. A paid
+/// `checkout.session.completed` records its purchase once, for the person
+/// and credits its order names, with the event's ID
+/// ([`Store::record_paid_event`]), so an event delivered again, or after
+/// the browser's own confirmation, grants nothing more. Any other event is
+/// acknowledged and ignored, and so is a paid checkout that is no order
+/// here (200 `ignored`); one that does not match its order is 200
+/// `refused`, logged as an error and kept in `payment_refusals` for the
+/// owner, since a retry cannot change it. A correctly signed event that
+/// cannot be read (including a live-mode session) is 200 `refused: bad_event`,
+/// with `recorded: false` and an error log naming the event ID if known.
+/// A retry cannot change the event; a 400 would make Stripe retry for about
+/// three days and then disable the endpoint.
+///
+/// A `charge.refunded` event is handled by [`charge_refunded`]. A refund
+/// of a paid order here takes back the order's share of the charge's
+/// running refunded total, less what its earlier refunds took
+/// ([`Store::refund_order_share`], under the event's ID, so the event
+/// delivered again, an older one arriving late, or a full refund after
+/// partials takes the order's credits at most once in all), when
+/// take-back is on: always on a local daemon, and
+/// on a hosted Clax only with `[hosted] refund_take_back`. Credits already
+/// spent are not recovered and the balance never goes below zero; the
+/// part not taken back is kept as `shortfall_milli` in the `admin.refund`
+/// audit record for the owner. With take-back off a full refund moves no
+/// credits (200 `take_back: "off"`, logged for the owner to adjust by
+/// hand). A partial refund without readable amounts takes back nothing:
+/// the owner takes credits back by hand against the order
+/// ([`Store::refund_order_credits`]), so a later full refund counts them
+/// (200 `partial`). A refund that names no order here is 200 `ignored`; one
+/// whose order is for another person is 200 `refused: order_mismatch`,
+/// or that names the order without its person, 200 `refused:
+/// order_mismatch`, and one whose checkout was refused 200 `refused:
+/// not_paid`, both logged
+/// as errors. A full refund of an order not yet paid (new or open) is 409
+/// `refund_before_payment`, so Stripe retries it once the payment's own
+/// event, which may arrive later, is recorded.
+///
+/// An unsigned, mis-signed or stale event is 400 `bad_signature`, allowing
+/// retries to land once the signing secret is corrected; no secret set is
+/// 503 `payments_not_configured`. Store errors propagate so that transient
+/// failures can be retried.
+pub async fn stripe_webhook(
+    State(s): State<AppState>,
+    _d: DeniedToGrants,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Result<Json<Value>, ApiError> {
+    use clax_http::stripe_webhook::{Event, read_event, read_event_ref, verify};
+    let Some(secret) = s.bot.webhook_secret.clone() else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payments_not_configured",
+            "this instance does not sell ClaxBot credits",
+        ));
+    };
+    let header = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok());
+    let now = s.store_call(|st| Ok(st.now_utc().timestamp())).await?;
+    // Stripe: https://docs.stripe.com/webhooks (raw body verified before any parse)
+    verify(&secret, header, &body, now).map_err(|e| {
+        tracing::warn!(error = %e, "payment webhook refused");
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_signature",
+            "the webhook's signature is not valid",
+        )
+    })?;
+    let bad = |why: &str| {
+        let event = serde_json::from_str::<Value>(&body).ok().and_then(|v| {
+            v["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        });
+        tracing::error!(event = ?event, why, "payment webhook: unreadable signed event");
+        Ok(Json(json!({"recorded": false, "refused": "bad_event"})))
+    };
+    let c = match read_event(&body) {
+        Ok(Event::CheckoutCompleted(c)) => c,
+        Ok(Event::Refunded(r)) => {
+            let event = match read_event_ref(&body) {
+                Ok(event) => event,
+                Err(e) => return bad(&e.to_string()),
+            };
+            return charge_refunded(&s, r, event.id).await;
+        }
+        Ok(Event::Alert(a)) => {
+            let event = match read_event_ref(&body) {
+                Ok(event) => event,
+                Err(e) => return bad(&e.to_string()),
+            };
+            return payment_alert(&s, a, event.id).await;
+        }
+        Ok(Event::Other(_)) => return Ok(Json(json!({"recorded": false, "ignored": true}))),
+        Err(e) => return bad(&e.to_string()),
+    };
+    // Stripe: https://docs.stripe.com/checkout/fulfillment (unpaid is acknowledged, not granted)
+    if !c.paid {
+        // A delayed payment method: Stripe sends the event again once paid.
+        return Ok(Json(json!({"recorded": false, "ignored": true})));
+    }
+    let event = match read_event_ref(&body) {
+        Ok(event) => event,
+        Err(e) => return bad(&e.to_string()),
+    };
+    // Stripe sends every checkout on the account to every endpoint, so a
+    // paid checkout that is not one of this instance's orders (another
+    // instance's, a Payment Link's) is acknowledged with 200: Stripe would
+    // retry anything else for days and then disable the endpoint.
+    let event_id = event.id.clone();
+    let not_ours = |why: &str| -> Result<Json<Value>, ApiError> {
+        tracing::info!(event = %event_id, why, "payment webhook: not this instance's checkout");
+        Ok(Json(json!({"recorded": false, "ignored": true})))
+    };
+    let (Some(order), Some(person), Some(credits_milli), Some(amount_minor), Some(currency)) = (
+        c.order.clone(),
+        c.person.clone(),
+        c.credits_milli,
+        c.amount_minor,
+        c.currency.clone(),
+    ) else {
+        return not_ours("the paid checkout names no order");
+    };
+    let order_id = order.clone();
+    let outcome = s
+        .store_call(move |st| {
+            let paid = clax_store::credits::NewPurchase {
+                person: &person,
+                provider: clax_http::payments::STRIPE,
+                provider_ref: &c.id,
+                credits_milli,
+                amount_minor,
+                currency: &currency,
+            };
+            let told = clax_store::orders::PaymentEvent {
+                id: &event.id,
+                kind: &event.kind,
+            };
+            let r = st.record_paid_event(
+                &AuditCtx::system(clax_core::audit::SystemReason::Daemon),
+                &order,
+                paid,
+                told,
+            );
+            match r {
+                Ok(recorded) => {
+                    keep_paid_intent(st, &order, c.payment_intent.as_deref());
+                    Ok(Ok(recorded))
+                }
+                Err(CoreError::Invalid {
+                    code: "unknown_order",
+                    ..
+                }) => Ok(Err("unknown_order")),
+                // Kept for the owner, apart from the refused change.
+                Err(CoreError::Invalid {
+                    code: code @ "order_mismatch",
+                    ..
+                }) => {
+                    st.record_payment_refusal(&order, paid, told, code)?;
+                    Ok(Err(code))
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await?;
+    match outcome {
+        Ok(recorded) => Ok(Json(json!({"recorded": recorded}))),
+        Err("unknown_order") => not_ours("no order here is the checkout's"),
+        // Paid, but not as its order says: a retry cannot change that, so
+        // it is acknowledged, logged, and kept in `payment_refusals` for
+        // the owner to settle by hand.
+        Err(code) => {
+            tracing::error!(event = %event_id, order = %order_id, code, "payment webhook: a paid checkout does not match its order; nothing was granted");
+            Ok(Json(json!({"recorded": false, "refused": code})))
+        }
+    }
+}
+
+/// What a full refund of an order did ([`charge_refunded`]).
+enum RefundOutcome {
+    /// Its credits were taken back, as far as the balance allowed.
+    TookBack(clax_store::payments_refunds::Refunded),
+    /// Take-back is off: nothing moved.
+    Off,
+    /// Nothing moved, for this reason.
+    Not(&'static str),
+    /// The order is not paid yet: its payment's event may still be on its
+    /// way, so the refund is answered with an error for Stripe to retry.
+    Early,
+}
+
+/// A `charge.refunded` event's refund `r`, told by event `event_id`
+/// ([`stripe_webhook`]). When take-back is on, it takes back the order's
+/// share of what the charge has had refunded so far, less what earlier
+/// refunds took, never below zero, under `event_id` so the event
+/// delivered again changes nothing.
+/// Keeps paid order `order`'s PaymentIntent, by which a later dispute or
+/// early fraud warning finds it ([`Store::keep_order_payment_intent`]).
+/// The purchase is recorded by then, so a failure here is logged and the
+/// alert keeps no order rather than the payment being refused.
+fn keep_paid_intent(st: &Store, order: &str, payment_intent: Option<&str>) {
+    let Some(pi) = payment_intent else { return };
+    if let Err(e) = st.keep_order_payment_intent(order, pi) {
+        tracing::warn!(order, payment_intent = pi, error = %e, "payment: the paid order's PaymentIntent was not kept");
+    }
+}
+
+/// Keeps a dispute or early fraud warning for the owner
+/// ([`Store::record_payment_alert`]), logged as a warning and listed on
+/// the admin payments screen; moves no credits. 200 `recorded` once, and
+/// `ignored` for the same event again. One whose charge is not for an
+/// order here is kept too, without an order: the account's other charges
+/// are the owner's to know of as well.
+async fn payment_alert(
+    s: &AppState,
+    a: clax_http::stripe_webhook::Alert,
+    event_id: String,
+) -> Result<Json<Value>, ApiError> {
+    // A dispute or warning names its charge and PaymentIntent, not the
+    // order: the store finds the order by the PaymentIntent it kept when
+    // paid (`keep_paid_intent`), so this asks the provider nothing.
+    let (kept, ev) = (a.clone(), event_id.clone());
+    let new = s
+        .store_call(move |st| {
+            st.record_payment_alert(&clax_store::orders::NewPaymentAlert {
+                provider: "stripe",
+                event_id: &ev,
+                kind: &kept.kind,
+                charge: &kept.charge,
+                payment_intent: kept.payment_intent.as_deref(),
+                order: kept.order.as_deref(),
+                amount_minor: kept.amount_minor,
+                currency: kept.currency.as_deref(),
+                reason: kept.reason.as_deref(),
+                due_by: kept.due_by.as_deref(),
+            })
+        })
+        .await?;
+    if !new {
+        return Ok(Json(json!({"recorded": false, "ignored": true})));
+    }
+    tracing::warn!(
+        kind = %a.kind, charge = %a.charge, payment_intent = ?a.payment_intent,
+        amount_minor = ?a.amount_minor, reason = ?a.reason, due_by = ?a.due_by,
+        event = %event_id,
+        "payment webhook: a dispute or early fraud warning; answer it in the Stripe dashboard"
+    );
+    Ok(Json(json!({"recorded": true, "alert": a.kind})))
+}
+
+async fn charge_refunded(
+    s: &AppState,
+    r: clax_http::stripe_webhook::Refund,
+    event_id: String,
+) -> Result<Json<Value>, ApiError> {
+    // Each `charge.refunded` carries the charge's running refunded total:
+    // the order's share of it is taken back, less what its earlier
+    // refunds took, so partials, a full refund after them and replays
+    // take its credits at most once in all.
+    // Stripe: https://docs.stripe.com/api/charges/object#charge_object-refunded (true only once fully refunded)
+    let share = match (r.refunded, r.full) {
+        (Some((done, of)), _) if of > 0 && (1..=of).contains(&done) => Some((done, of)),
+        (_, true) => None,
+        _ => {
+            tracing::warn!(charge = %r.charge, order = ?r.order, "payment webhook: a partial refund without readable amounts takes back nothing; the owner takes credits back by hand against the order");
+            return Ok(Json(
+                json!({"recorded": false, "ignored": true, "partial": true}),
+            ));
+        }
+    };
+    // Stripe sends every charge on the account to every endpoint: one that
+    // names no order is another instance's or a Payment Link's.
+    let Some(order) = r.order.clone() else {
+        tracing::info!(charge = %r.charge, event = %event_id, "payment webhook: the refunded charge names no order");
+        return Ok(Json(json!({"recorded": false, "ignored": true})));
+    };
+    // A local daemon's owner runs it, so it takes back; a hosted Clax only
+    // when `[hosted] refund_take_back` is on.
+    let take_back = s.hosted.as_ref().is_none_or(|h| h.refund_take_back());
+    let (id, person, refund_id) = (order.clone(), r.person.clone(), event_id.clone());
+    let outcome = s
+        .store_call(move |st| {
+            let Some(o) = st.order(&id)? else {
+                return Ok(RefundOutcome::Not("unknown_order"));
+            };
+            // Every checkout's PaymentIntent names its person; a charge
+            // naming the order without that person is not this order's.
+            if person.as_deref() != Some(o.person.as_str()) {
+                return Ok(RefundOutcome::Not("order_mismatch"));
+            }
+            // Stripe does not promise event order: a refund can arrive
+            // while the payment's own event is still being retried.
+            if matches!(
+                o.state,
+                clax_store::orders::OrderState::New | clax_store::orders::OrderState::Open
+            ) {
+                // A payment refused for not matching its order leaves the
+                // order as it was; the owner settles it by refunding, and
+                // no later event will pay the order, so a retry is no use.
+                if st.order_has_refusal(&id)? {
+                    return Ok(RefundOutcome::Not("not_paid"));
+                }
+                return Ok(RefundOutcome::Early);
+            }
+            if !take_back {
+                return Ok(if o.state == clax_store::orders::OrderState::Paid {
+                    RefundOutcome::Off
+                } else {
+                    RefundOutcome::Not("not_paid")
+                });
+            }
+            match st.refund_order_share(
+                &AuditCtx::system(clax_core::audit::SystemReason::Daemon),
+                &id,
+                &refund_id,
+                share,
+            ) {
+                Ok(done) => Ok(RefundOutcome::TookBack(done)),
+                Err(CoreError::Invalid {
+                    code: code @ ("unknown_order" | "not_paid" | "already_refunded"),
+                    ..
+                }) => Ok(RefundOutcome::Not(code)),
+                Err(e) => Err(e),
+            }
+        })
+        .await?;
+    match outcome {
+        RefundOutcome::TookBack(done) => {
+            if done.shortfall_milli > 0 {
+                // Credits already spent are not recovered, and the balance
+                // stops at zero; the shortfall is kept in the
+                // `admin.refund` audit record for the owner.
+                tracing::warn!(order = %order, shortfall_milli = done.shortfall_milli, "payment webhook: a refunded order's credits were partly spent; the shortfall was not taken back");
+            }
+            Ok(Json(json!({
+                "recorded": true,
+                "refunded": {
+                    "clawed_back_milli": done.clawed_back_milli,
+                    "shortfall_milli": done.shortfall_milli,
+                },
+            })))
+        }
+        RefundOutcome::Off => {
+            tracing::warn!(order = %order, charge = %r.charge, event = %event_id, "payment webhook: refund take-back is off; no credits moved, the owner adjusts them by hand");
+            Ok(Json(
+                json!({"recorded": false, "ignored": true, "take_back": "off"}),
+            ))
+        }
+        RefundOutcome::Early => {
+            tracing::warn!(order = %order, charge = %r.charge, event = %event_id, "payment webhook: a refund arrived before its order was paid; answered 409 so Stripe retries");
+            Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "refund_before_payment",
+                "the refunded order is not paid yet; retry once its payment is recorded",
+            ))
+        }
+        RefundOutcome::Not(why @ ("already_refunded" | "unknown_order")) => {
+            tracing::info!(order = %order, event = %event_id, why, "payment webhook: refund changes nothing");
+            Ok(Json(json!({"recorded": false, "ignored": true})))
+        }
+        RefundOutcome::Not(code) => {
+            tracing::error!(order = %order, charge = %r.charge, event = %event_id, code, "payment webhook: a refund does not match its order; no credits moved");
+            Ok(Json(json!({"recorded": false, "refused": code})))
+        }
+    }
 }
 
 /// `DELETE /api/me/bot/key`: clears the caller's own model key.

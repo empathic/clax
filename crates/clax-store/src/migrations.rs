@@ -2858,6 +2858,227 @@ pub const MIGRATIONS: &[&str] = &[
     //
     // `sessions_live` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE INDEX sessions_live ON sessions(id) WHERE ended_at IS NULL;",
+    // 83: purchased credits (`crate::credits`). `credit_purchases` holds
+    // one row per purchase a payment provider confirmed, named by the
+    // provider and its own reference for the purchase (`provider_ref`: a
+    // Stripe Checkout session's ID), so a purchase reported twice is
+    // recorded once. `amount_minor` is what was paid in the currency's
+    // minor unit, as the provider reported it. A person's purchased
+    // balance is the sum of their purchases less the sum of
+    // `usage_rows.purchased_milli`, the part of each row's credits drawn
+    // from that balance once the week's allowance was spent; it does not
+    // reset with the week.
+    //
+    // `credit_purchases` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE credit_purchases (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        person TEXT NOT NULL,
+        credits_milli INTEGER NOT NULL CHECK (credits_milli > 0),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        currency TEXT NOT NULL CHECK (currency <> ''),
+        at TEXT NOT NULL,
+        -- Stripe: https://docs.stripe.com/checkout/fulfillment (fulfil each Checkout Session once)
+        PRIMARY KEY (provider, provider_ref)
+    ) WITHOUT ROWID;
+    CREATE INDEX credit_purchases_by_person ON credit_purchases(person, at);
+    ALTER TABLE usage_rows ADD COLUMN purchased_milli INTEGER NOT NULL DEFAULT 0
+        CHECK (purchased_milli >= 0);",
+    // 84: orders of credits (`crate::orders`). `credit_orders` holds one
+    // row per purchase a person began, written before the payment provider
+    // is asked: whom it is for, what it grants and what it costs, which a
+    // payment is compared with. `provider_ref` is the provider's checkout
+    // for it, once there is one. `label` is the line the provider's page
+    // shows. States: `new` (the provider has not answered), `open` (it has
+    // a checkout), `refused` (the provider refused one) and `paid` (its
+    // purchase is recorded).
+    //
+    // `credit_orders` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE credit_orders (
+        id TEXT PRIMARY KEY NOT NULL,
+        person TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        credits_milli INTEGER NOT NULL CHECK (credits_milli > 0),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency TEXT NOT NULL CHECK (currency <> ''),
+        label TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('new', 'open', 'refused', 'paid')),
+        provider_ref TEXT CHECK (provider_ref <> ''),
+        at TEXT NOT NULL,
+        CHECK (provider_ref IS NOT NULL OR state IN ('new', 'refused')),
+        UNIQUE (provider, provider_ref)
+    ) WITHOUT ROWID;
+    CREATE INDEX credit_orders_by_person ON credit_orders(person, at);",
+    // 85: what a payment did stays as it was written (`crate::orders`).
+    // `payment_events` holds one row per event of a payment provider that
+    // was acted on, named by the provider and the event's own ID, with the
+    // checkout it was about (`provider_ref`). A row of it or of
+    // `credit_purchases` is neither changed, removed nor replaced; an order
+    // keeps its terms, its checkout once it has one, and `paid` once it is.
+    // The BEFORE INSERT triggers are for `INSERT OR REPLACE`, which removes
+    // a row without its delete trigger.
+    //
+    // `payment_refusals` holds one row per event that told of a payment
+    // and was refused, because the checkout was not the one its order is
+    // for: paid, and nothing granted, for the owner to settle by hand. It
+    // too is neither changed nor removed; a second copy of an event is
+    // skipped, by a BEFORE INSERT trigger that ignores it rather than
+    // abort, which also keeps `INSERT OR REPLACE` from replacing a row.
+    //
+    // `payment_events` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE payment_events (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        at TEXT NOT NULL,
+        -- Stripe: https://docs.stripe.com/webhooks (duplicate events)
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER payment_events_once BEFORE INSERT ON payment_events
+    WHEN EXISTS (SELECT 1 FROM payment_events
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(ABORT, 'a payment event is recorded once'); END;
+    CREATE TRIGGER payment_events_fixed BEFORE UPDATE ON payment_events
+    BEGIN SELECT RAISE(ABORT, 'a payment event is not changed'); END;
+    CREATE TRIGGER payment_events_kept BEFORE DELETE ON payment_events
+    BEGIN SELECT RAISE(ABORT, 'a payment event is not removed'); END;
+    CREATE TABLE payment_refusals (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        order_id TEXT NOT NULL,
+        code TEXT NOT NULL CHECK (code <> ''),
+        person TEXT NOT NULL,
+        credits_milli INTEGER NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER payment_refusals_once BEFORE INSERT ON payment_refusals
+    WHEN EXISTS (SELECT 1 FROM payment_refusals
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(IGNORE); END;
+    CREATE TRIGGER payment_refusals_fixed BEFORE UPDATE ON payment_refusals
+    BEGIN SELECT RAISE(ABORT, 'a payment refusal is not changed'); END;
+    CREATE TRIGGER payment_refusals_kept BEFORE DELETE ON payment_refusals
+    BEGIN SELECT RAISE(ABORT, 'a payment refusal is not removed'); END;
+    CREATE TRIGGER credit_purchases_once BEFORE INSERT ON credit_purchases
+    WHEN EXISTS (SELECT 1 FROM credit_purchases
+        WHERE provider = NEW.provider AND provider_ref = NEW.provider_ref)
+    BEGIN SELECT RAISE(ABORT, 'a purchase is recorded once'); END;
+    CREATE TRIGGER credit_purchases_fixed BEFORE UPDATE ON credit_purchases
+    BEGIN SELECT RAISE(ABORT, 'a purchase is not changed'); END;
+    CREATE TRIGGER credit_purchases_kept BEFORE DELETE ON credit_purchases
+    BEGIN SELECT RAISE(ABORT, 'a purchase is not removed'); END;
+    CREATE TRIGGER credit_orders_once BEFORE INSERT ON credit_orders
+    WHEN EXISTS (SELECT 1 FROM credit_orders WHERE id = NEW.id
+        OR (provider = NEW.provider AND provider_ref = NEW.provider_ref))
+    BEGIN SELECT RAISE(ABORT, 'an order is made once'); END;
+    CREATE TRIGGER credit_orders_fixed BEFORE UPDATE ON credit_orders
+    WHEN NEW.id IS NOT OLD.id
+        OR NEW.person IS NOT OLD.person
+        OR NEW.provider IS NOT OLD.provider
+        OR NEW.credits_milli IS NOT OLD.credits_milli
+        OR NEW.amount_minor IS NOT OLD.amount_minor
+        OR NEW.currency IS NOT OLD.currency
+        OR NEW.label IS NOT OLD.label
+        OR NEW.at IS NOT OLD.at
+        OR (OLD.provider_ref IS NOT NULL AND NEW.provider_ref IS NOT OLD.provider_ref)
+        OR (OLD.state = 'paid' AND NEW.state IS NOT 'paid')
+        OR EXISTS (SELECT 1 FROM credit_orders WHERE id <> OLD.id
+            AND provider = NEW.provider AND provider_ref = NEW.provider_ref)
+    BEGIN SELECT RAISE(ABORT, 'an order keeps its terms, its checkout and its payment'); END;
+    CREATE TRIGGER credit_orders_kept BEFORE DELETE ON credit_orders
+    BEGIN SELECT RAISE(ABORT, 'an order is not removed'); END;",
+    // 86: disputes and early fraud warnings (`crate::orders`).
+    // `payment_alerts` holds one row per provider event that warns the
+    // owner of a payment: a dispute opened (`charge.dispute.created`) or
+    // an early fraud warning (`radar.early_fraud_warning.created`), with
+    // its charge and payment intent, the order and person when the event
+    // names them, the amount, the reason and the deadline to answer by.
+    // Nothing moves credits; the owner answers in the provider's
+    // dashboard. A row is neither changed nor removed; a second copy of an
+    // event is skipped by a BEFORE INSERT trigger that ignores it.
+    //
+    // `payment_alerts` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE payment_alerts (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        charge TEXT NOT NULL CHECK (charge <> ''),
+        payment_intent TEXT,
+        order_id TEXT,
+        person TEXT,
+        amount_minor INTEGER,
+        currency TEXT,
+        reason TEXT,
+        due_by TEXT,
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX payment_alerts_by_at ON payment_alerts(at);
+    CREATE TRIGGER payment_alerts_once BEFORE INSERT ON payment_alerts
+    WHEN EXISTS (SELECT 1 FROM payment_alerts
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(IGNORE); END;
+    CREATE TRIGGER payment_alerts_fixed BEFORE UPDATE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not changed'); END;
+    CREATE TRIGGER payment_alerts_kept BEFORE DELETE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not removed'); END;",
+    // 87: why an alert has no order, and the PaymentIntent a paid order
+    // kept (`crate::orders`). A dispute or early fraud warning names its
+    // charge and PaymentIntent, not the order, so a paid order keeps its
+    // checkout's PaymentIntent (`credit_orders.payment_intent`, set once,
+    // one order each) and an alert finds its order by it; the webhook asks
+    // the provider nothing. `payment_alerts.order_note` says why an alert
+    // has no order. 86, as 80, shipped in more than one form to sandbox homes
+    // only, one already with `order_note`, so `payment_alerts` is rebuilt
+    // from the columns both have rather than altered. DROP TABLE fires no
+    // triggers, so its rows move without `payment_alerts_kept`.
+    //
+    // `credit_orders.payment_intent` is the migration's mark
+    // (`MARKS_AFTER_APP`).
+    "CREATE TABLE payment_alerts_81 (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        charge TEXT NOT NULL CHECK (charge <> ''),
+        payment_intent TEXT,
+        order_id TEXT,
+        person TEXT,
+        amount_minor INTEGER,
+        currency TEXT,
+        reason TEXT,
+        due_by TEXT,
+        order_note TEXT,
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    INSERT INTO payment_alerts_81 (provider, event_id, kind, charge, payment_intent,
+        order_id, person, amount_minor, currency, reason, due_by, at)
+    SELECT provider, event_id, kind, charge, payment_intent,
+        order_id, person, amount_minor, currency, reason, due_by, at
+    FROM payment_alerts;
+    DROP TABLE payment_alerts;
+    ALTER TABLE payment_alerts_81 RENAME TO payment_alerts;
+    CREATE INDEX payment_alerts_by_at ON payment_alerts(at);
+    CREATE TRIGGER payment_alerts_once BEFORE INSERT ON payment_alerts
+    WHEN EXISTS (SELECT 1 FROM payment_alerts
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(IGNORE); END;
+    CREATE TRIGGER payment_alerts_fixed BEFORE UPDATE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not changed'); END;
+    CREATE TRIGGER payment_alerts_kept BEFORE DELETE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not removed'); END;
+    ALTER TABLE credit_orders ADD COLUMN payment_intent TEXT CHECK (payment_intent <> '');
+    CREATE UNIQUE INDEX credit_orders_by_payment_intent ON credit_orders(payment_intent)
+        WHERE payment_intent IS NOT NULL;
+    CREATE TRIGGER credit_orders_payment_intent_kept BEFORE UPDATE OF payment_intent ON credit_orders
+    WHEN OLD.payment_intent IS NOT NULL AND NEW.payment_intent IS NOT OLD.payment_intent
+    BEGIN SELECT RAISE(ABORT, 'an order keeps its PaymentIntent'); END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -3002,8 +3223,36 @@ pub const COMMENT_AGENT_PERSON_MIGRATION: u32 = BOT_SESSIONS_MIGRATION + 1;
 pub const APPROVED_FRAME_SITES_MIGRATION: u32 = COMMENT_AGENT_PERSON_MIGRATION + 1;
 
 /// The migration that indexes the live sessions (`sessions_live`), as a
-/// schema version, and this build's last.
+/// schema version.
 pub const LIVE_SESSIONS_MIGRATION: u32 = APPROVED_FRAME_SITES_MIGRATION + 1;
+
+/// The migration that adds purchased credits (`credit_purchases`,
+/// `usage_rows.purchased_milli`), as a schema version.
+pub const PURCHASES_MIGRATION: u32 = LIVE_SESSIONS_MIGRATION + 1;
+
+/// The migration that adds orders of credits (`credit_orders`), as a
+/// schema version.
+pub const ORDERS_MIGRATION: u32 = PURCHASES_MIGRATION + 1;
+
+/// The migration that adds the payment events acted on (`payment_events`)
+/// and keeps orders and purchases as written, as a schema version.
+pub const PAYMENT_EVENTS_MIGRATION: u32 = ORDERS_MIGRATION + 1;
+
+/// The migration that adds disputes and early fraud warnings
+/// (`payment_alerts`), as a schema version.
+pub const PAYMENT_ALERTS_MIGRATION: u32 = PAYMENT_EVENTS_MIGRATION + 1;
+
+/// The migration that links an alert to its order by the PaymentIntent a
+/// paid order kept (`credit_orders.payment_intent`,
+/// `payment_alerts.order_note`), as a schema version, and this build's
+/// last.
+pub const ORDER_PAYMENT_INTENTS_MIGRATION: u32 = PAYMENT_ALERTS_MIGRATION + 1;
+
+/// The schema version a fresh database opens at: the last of
+/// [`MIGRATIONS`], whichever migration that is. Tests that mean "the last
+/// migration" name this, not a migration, so a slice that stops short of
+/// this build's last still reads true.
+pub const LATEST_MIGRATION: u32 = MIGRATIONS.len() as u32;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3165,11 +3414,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`LIVE_SESSIONS_MIGRATION`]. They follow the app's in every
+/// [`ORDER_PAYMENT_INTENTS_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 33] = [
+const MARKS_AFTER_APP: &[Mark<'static>] = &[
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3203,6 +3452,11 @@ const MARKS_AFTER_APP: [Mark<'static>; 33] = [
     Mark::Column("comments", "agent_person"),
     Mark::Marker("approvals_without_frame_sites"),
     Mark::Index("sessions_live"),
+    Mark::Table("credit_purchases"),
+    Mark::Table("credit_orders"),
+    Mark::Table("payment_events"),
+    Mark::Table("payment_alerts"),
+    Mark::Column("credit_orders", "payment_intent"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -3305,7 +3559,7 @@ pub(super) fn adopt_earlier_flutter_app(
     } else {
         (PEOPLE_MIGRATION, PEOPLE_MIGRATION)
     };
-    let marks = APP_MIGRATION_MARKS.iter().chain(&MARKS_AFTER_APP);
+    let marks = APP_MIGRATION_MARKS.iter().chain(MARKS_AFTER_APP);
     let last = first + (APP_MIGRATION_MARKS.len() + MARKS_AFTER_APP.len()) as u32 - 1;
     if !(first..=last).contains(&version) {
         return Err(refuse(format!(
@@ -6356,7 +6610,26 @@ mod tests {
             super::APPROVED_FRAME_SITES_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 40].contains("sessions_live "));
-        assert_eq!(MIGRATIONS.len() as u32, super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(
+            super::PURCHASES_MIGRATION,
+            super::LIVE_SESSIONS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 41].contains("CREATE TABLE credit_purchases ("));
+        assert_eq!(super::ORDERS_MIGRATION, super::PURCHASES_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 42].contains("CREATE TABLE credit_orders ("));
+        assert_eq!(super::PAYMENT_EVENTS_MIGRATION, super::ORDERS_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 43].contains("CREATE TABLE payment_events ("));
+        assert_eq!(
+            super::PAYMENT_ALERTS_MIGRATION,
+            super::PAYMENT_EVENTS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 44].contains("CREATE TABLE payment_alerts ("));
+        assert_eq!(
+            super::ORDER_PAYMENT_INTENTS_MIGRATION,
+            super::PAYMENT_ALERTS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 45].contains("ADD COLUMN payment_intent"));
+        assert_eq!(MIGRATIONS.len() as u32, super::LATEST_MIGRATION);
     }
 
     #[test]
@@ -6473,7 +6746,14 @@ mod tests {
             // The schema as it was at 80, with approvals recorded before
             // `frame` was a capability.
             c.execute_batch(
-                "DROP INDEX sessions_live; DROP TABLE migration_marks; PRAGMA user_version = 80;",
+                "DROP INDEX sessions_live; DROP TABLE migration_marks;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
+                 PRAGMA user_version = 80;",
             )
             .unwrap();
             for (id, caps, _) in rows_before {
@@ -6493,7 +6773,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for (id, _, after) in rows_before {
             let got: String = c
                 .query_row(
@@ -6589,6 +6869,56 @@ mod tests {
         .unwrap();
     }
 
+    /// 87 takes a home from either form 86 had on sandbox homes, with or
+    /// without `payment_alerts.order_note`, keeping each alert and its
+    /// guards, and gives orders a PaymentIntent kept once.
+    #[test]
+    fn migration_87_takes_either_form_of_86_and_keeps_its_alerts() {
+        for with_note in [false, true] {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch(
+                "CREATE TABLE credit_orders (id TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL);
+                 INSERT INTO credit_orders (id, state) VALUES ('ord_1', 'paid');",
+            )
+            .unwrap();
+            c.execute_batch(MIGRATIONS[super::PAYMENT_ALERTS_MIGRATION as usize - 1])
+                .unwrap();
+            if with_note {
+                c.execute_batch("ALTER TABLE payment_alerts ADD COLUMN order_note TEXT")
+                    .unwrap();
+            }
+            c.execute(
+                "INSERT INTO payment_alerts (provider, event_id, kind, charge, payment_intent, at)
+                 VALUES ('stripe', 'evt_1', 'charge.dispute.created', 'ch_1', 'pi_1', 'now')",
+                [],
+            )
+            .unwrap();
+            c.execute_batch(MIGRATIONS[super::ORDER_PAYMENT_INTENTS_MIGRATION as usize - 1])
+                .unwrap();
+            let kept: (String, Option<String>) = c
+                .query_row(
+                    "SELECT payment_intent, order_note FROM payment_alerts WHERE event_id = 'evt_1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(kept, ("pi_1".into(), None), "with_note {with_note}");
+            // The alert's guards came back with it.
+            assert!(c.execute("DELETE FROM payment_alerts", []).is_err());
+            assert!(
+                c.execute("UPDATE payment_alerts SET kind = 'x'", [])
+                    .is_err()
+            );
+            // An order keeps its PaymentIntent once.
+            c.execute("UPDATE credit_orders SET payment_intent = 'pi_1'", [])
+                .unwrap();
+            assert!(
+                c.execute("UPDATE credit_orders SET payment_intent = 'pi_2'", [])
+                    .is_err()
+            );
+        }
+    }
+
     #[test]
     fn migration_68_turns_analytics_on_for_every_artifact_at_67() {
         let dir = tempfile::tempdir().unwrap();
@@ -6596,8 +6926,8 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
-            // The schema as it was at 67 (without 68's analytics and the
-            // migrations 69 to 82 after it), with an artifact.
+            // The schema as it was at 67 (nothing of the migrations after
+            // 68 either), with an artifact.
             c.execute_batch(
                 "ALTER TABLE comments DROP COLUMN agent_person;
                  ALTER TABLE remote_links DROP COLUMN pulled;
@@ -6608,7 +6938,13 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
                  DROP TABLE access_grants;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
                  ALTER TABLE queue_service_grants DROP COLUMN origins_json;
@@ -6637,7 +6973,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6697,7 +7033,13 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
                  DROP TABLE access_grants;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
                  INSERT INTO queues (id, name, person, origins_json, created_at)
@@ -6712,7 +7054,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6744,8 +7086,9 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was just before `QUEUE_ACCESS_MIGRATION` (the
-            // inbox as migration 70 made it), with an inbox item of each
-            // kind it took and a queue with members.
+            // inbox as migration 70 made it, and none of the migrations
+            // after it), with an inbox item of each kind it took and a
+            // queue with members.
             c.execute_batch(&format!(
                 "DROP INDEX sessions_live; DROP TABLE migration_marks;
                  ALTER TABLE comments DROP COLUMN agent_person;
@@ -6760,7 +7103,13 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
                  DROP TABLE access_grants;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  DROP TABLE queue_member_invites;
                  PRAGMA user_version = {};",
                 super::QUEUE_ACCESS_MIGRATION - 1
@@ -6844,7 +7193,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6904,6 +7253,12 @@ mod tests {
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP INDEX clax_erase_owed_by_next_try;
@@ -6920,7 +7275,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::LATEST_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6995,7 +7350,11 @@ mod tests {
         assert_eq!(super::COMMENT_AGENT_PERSON_MIGRATION, 80);
         assert_eq!(super::APPROVED_FRAME_SITES_MIGRATION, 81);
         assert_eq!(super::LIVE_SESSIONS_MIGRATION, 82);
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(super::PURCHASES_MIGRATION, 83);
+        assert_eq!(super::ORDERS_MIGRATION, 84);
+        assert_eq!(super::PAYMENT_EVENTS_MIGRATION, 85);
+        assert_eq!(super::PAYMENT_ALERTS_MIGRATION, 86);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7775,7 +8134,6 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8278,14 +8636,16 @@ mod tests {
         // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
         // the untitled flag's to 77, the session branch's to 78, ClaxBot's
         // sessions' to 79, the agent comments' person to 80, the approved
-        // frame sites' to 81 and the live sessions' index's to 82.
+        // frame sites' to 81, the live sessions' index's to 82, the
+        // purchased credits' to 83, the orders' to 84 and the payment
+        // events' to 85.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+            assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8293,8 +8653,9 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::LIVE_SESSIONS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 82 after it are one later now"
+            MIGRATIONS.len() as u32 + 1,
+            "ClaxBot's 50 and the migrations 51 to {} after it are one later now",
+            MIGRATIONS.len()
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8313,7 +8674,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&copied), MIGRATIONS.len() as u32);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8327,7 +8688,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::LIVE_SESSIONS_MIGRATION + 1, schema, rows)
+            (MIGRATIONS.len() as u32 + 1, schema, rows)
         );
     }
 
@@ -8600,8 +8961,7 @@ mod tests {
     #[test]
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
-        let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::LIVE_SESSIONS_MIGRATION);
+        let last = super::LATEST_MIGRATION;
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -9229,7 +9589,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9505,7 +9865,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9595,7 +9955,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9917,7 +10277,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -10177,7 +10537,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::LIVE_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -10188,7 +10548,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::LIVE_SESSIONS_MIGRATION
+                    if found == MIGRATIONS.len() as u32
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

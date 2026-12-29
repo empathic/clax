@@ -1,0 +1,15 @@
+{
+  "repository": "empathic/changeling",
+  "commit": "309ea9cbfe6953a1e49a3645409dddf5daef751c",
+  "nixpkgs": {
+    "rev": "b6018f87da91d19d0ab4cf979885689b469cdd41",
+    "sha256": "0ln4yw7z3g9lb0x081hc0pd2j1wsx2qqf6bgmwwvdbkcl4bcy1dp"
+  },
+  "rustOverlay": {
+    "rev": "d7247da512f137bc56f529511a0fea50ec0b37b3",
+    "sha256": "1kd9nbkkv4jlb979jnm4vq3cxvhz9zbm5d4b95d5xfn62ghmi9c9"
+  },
+  "cargoOutputHashes": {
+    "tree-sitter-yaml-0.7.2": "sha256-5brh/3KUqIXu9xFvqJFh2G3Vg/C7tT9B2VhuVwvhvWo="
+  }
+}

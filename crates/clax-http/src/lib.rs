@@ -50,6 +50,7 @@ pub mod loopback;
 pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net_cache;
+pub mod payments;
 pub mod peer_user;
 pub mod perf;
 pub mod pushes;
@@ -61,6 +62,7 @@ pub mod site_access;
 pub mod site_host;
 pub mod socket_caps;
 pub mod state;
+pub mod stripe_webhook;
 pub mod surface;
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]

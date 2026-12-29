@@ -254,7 +254,7 @@ async function main() {
     check(before.status === 200 && before.json?.queues?.length === 0, "before anyone asks, the owner has no queue", before.text.slice(0, 300));
     const flags = await shellGet("/api/me/flags");
     check(
-      flags.status === 200 && JSON.stringify(flags.json?.flags) === JSON.stringify({ claxbot: true, claxbot_unenforced: false }),
+      flags.status === 200 && JSON.stringify(flags.json?.flags) === JSON.stringify({ claxbot: true, claxbot_buy: true, claxbot_unenforced: false }),
       "GET /api/me/flags lists the person's flags, and no feedback flag",
       flags.text.slice(0, 300),
     );

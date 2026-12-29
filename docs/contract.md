@@ -5106,7 +5106,7 @@ or `owner/name` for a GitHub repository, is where the triage views link
 outside these, a wrong type, another `v` or a bad `captured_at` is 400
 `invalid_context`. The server scrubs it again (`environment.url`'s query
 values, `route`, `title` and every string in `app`): bearer and basic
-credentials, `cx?_` tokens, JWT-shaped strings, query values (of
+credentials, `cx?_` and `cx??_` tokens, JWT-shaped strings, query values (of
 `environment.url`, and of every `http://` or `https://` URL inside a
 scrubbed text), `password=`/`token=`/`secret=`/`key=` values, email addresses and long hex
 or base64 runs become `‹redacted›`. It is stored as filed and never
@@ -6020,13 +6020,21 @@ lists what happened, newest first under day headings: each version with
 its note, the comments made, sent, replied to and resolved. Each thread is
 one row under the newest line about it, with its state at the right
 ("✓ v5" for addressed, "Send" for unsent, "Reply" when an agent answered
-without a version, "sent" or "working" while an agent has it); a row opens
+without a version, "sent" or "working" while an agent has it, "note" or
+"needs answer" for an agent's own thread, below); a row opens
 into the thread's card. Earlier days fold to a summary line that still
 shows their pending threads. A grey band on the sidebar's outer edge
 shows how many threads were pending after each line, the part waiting on a
 person in orange. A thread is pending until a version addresses it or it
 is resolved; one a version addressed stays open, and is pending again when
-a person replies. The Threads tab is the thread list, with the "Addressed
+a person replies. A thread an agent opened, where an agent had the last
+word, is pending but waits on a person only while a question asked in it
+(`ask` with its `thread_id`, see "Agent questions") is open: a question
+written in a comment's text alone does not count, and neither does one
+answered, skipped or withdrawn. A question is also withdrawn when its
+session ends. While a question in it is open, such a thread is pending and
+waits on a person also after a version addressed it. A person's own reply in it
+counts as in any thread. The Threads tab is the thread list, with the "Addressed
 in v5" group and the Open, Detached and Resolved sections. Hidden while
 docked left or right on a screen wider than a phone, the sidebar leaves a
 56 px strip on that edge with the pending count, how many need the
@@ -7234,6 +7242,8 @@ router), and a test fails when it differs:
 | `GET /_blob/{aid}/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_clax/blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /_clax/buy/return` | Denied | no |
+| `POST /_clax/stripe/webhook` | Denied | no |
 | `GET /_clax/{*path}` | Denied | no |
 | `GET /a/{aid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /a/{aid}/` | Denied | yes: 403 `not_for_agents` |
@@ -7244,6 +7254,7 @@ router), and a test fails when it differs:
 | `GET /admin` | Denied | no |
 | `GET /api/access/grants` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/access/grants/{id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/admin/payments` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/people` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/credits` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/flags` | Denied | yes: 403 `not_for_agents` |
@@ -7393,6 +7404,8 @@ router), and a test fails when it differs:
 | `PUT /api/me/bot` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase/confirm` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/flags` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/usage` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/passkeys` | Denied | yes: 403 `not_for_agents` |
@@ -10808,7 +10821,7 @@ the body below.
 | `view.audit` | `filters` | the audit view opened or filtered |
 | `view.usage` | `subject_person, week?` | a usage page opened |
 | `admin.role` | `person, role (admin), op (grant\|remove)` | the owner granted or removed admin |
-| `admin.flag` | `person, flag (claxbot\|claxbot_unenforced), value` | a flag changed |
+| `admin.flag` | `person, flag (claxbot\|claxbot_unenforced\|claxbot_buy), value` | a flag changed |
 | `admin.credits` | `person, lift_from, lift_to, reason` | a person's weekly lift changed |
 | `admin.provider` | `fields[]` (the setting keys that changed), `values{key: value}` (their new values; none is a secret) | ClaxBot's provider, models or caps changed |
 | `admin.key` | `scope (instance\|own), op (set\|clear\|use_own), last4, person?` (an own key's person), `value` (with `use_own`: whether the key is now in use) | a model key set or cleared, or an own key put in or out of use; never the key |
@@ -11174,7 +11187,9 @@ owner's public ID is.
   row; only the owner grants or removes `admin`, recorded as `admin.role`.
   A revoked person is a member, whatever row is left.
 - **Flags** (`person_flags`): `claxbot` (on for the owner, off for anyone
-  else until set) and `claxbot_unenforced` (off); other names are refused
+  else until set), `claxbot_unenforced` (off) and `claxbot_buy` (may buy
+  ClaxBot credits where the instance sells them: on for the owner, off for
+  anyone else until set); other names are refused
   (`unknown_flag`), and a stored row of another name is ignored. Each
   change is an `admin.flag`.
 - **Settings** (`bot_settings`): `base_url`, `models.default|quick|complex`,
@@ -11332,7 +11347,8 @@ handle, `*system` as "Clax".
 |---|---|---|
 | `GET /api/me/bot`, `PUT /api/me/bot {use_own?, web?}`, `PUT`/`DELETE /api/me/bot/key` | the owner and connected people, their own; the answer's `web` is `{on, offered, operations, why_off, prices}`: `on` the person's own choice (default true), `offered` when the admin turned on search or fetch and the host's source can perform it (a daemon fetches without a Cloudflare account and searches only with one), `operations` `{search, fetch}` which, `why_off` `admin_off`, `person_off`, `not_configured` or `null` (web use is on), `prices` `{search_milli, fetch_milli}` the milli-credits one request costs them at their key source, a search on the active provider's `web.search.<provider>` line (each `null` for a line that does not exist); `PUT /api/me/bot` with neither field is 400 `empty_request`, and a request any field of which is refused (`use_own` without an own key: 404) changes nothing; `web` is recorded as `me.web {person, value}` | `admin.key` (scope `own`) |
 | `GET /api/me/usage?week=` | the same; on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
-| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
+| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
+| `POST /api/me/bot/purchase {pack}` → `{id, url}` | the same, their own; 503 `payments_not_configured` without a provider, 403 `no_flag` without `claxbot_buy`, and on a hosted Clax 503 `purchase_terms_off` until it serves the purchase terms (`[hosted] purchase_terms`, with the bundled documents) | — (a paid order is recorded as `credits.purchase`) |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |

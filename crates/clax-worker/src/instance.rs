@@ -704,6 +704,15 @@ fn hosted(env: &Env) -> Result<Option<Arc<clax_http::hosted::Hosted>>> {
     // The public gallery that signed-out visitors see: on only with
     // `PUBLIC_GALLERY=1`.
     let public_gallery = opt("PUBLIC_GALLERY").is_some_and(|v| v == "1");
+    // The purchase and refund terms at `/purchases`: on only with
+    // `PURCHASE_TERMS=1`. Off, checkout is refused.
+    let purchase_terms = opt("PURCHASE_TERMS").is_some_and(|v| v == "1");
+    // Taking back a fully refunded order's unspent credits: on only with
+    // `REFUND_TAKE_BACK=1`. Off, a refund moves no credits.
+    let refund_take_back = opt("REFUND_TAKE_BACK").is_some_and(|v| v == "1");
+    // The checkout kill switch: every new checkout refused with
+    // `CHECKOUT_PAUSED=1`. The hourly limits are the defaults.
+    let checkout_paused = opt("CHECKOUT_PAUSED").is_some_and(|v| v == "1");
     // The Terms of Service and Privacy Policy: `LEGAL=bundled` for the
     // documents in docs/legal, or `TERMS_URL`, `PRIVACY_URL` and
     // `LEGAL_VERSION` for the deployment's own; none shows none.
@@ -725,6 +734,9 @@ fn hosted(env: &Env) -> Result<Option<Arc<clax_http::hosted::Hosted>>> {
         .with_github(github, max_artifacts)
         .with_public_gallery(public_gallery)
         .with_legal(legal)
+        .with_purchase_terms(purchase_terms)
+        .with_refund_take_back(refund_take_back)
+        .with_checkout_paused(checkout_paused)
         .with_name(opt("INSTANCE_NAME"))
         .with_reel(reel);
     Ok(Some(Arc::new(h)))
@@ -916,6 +928,10 @@ fn worker_bot(
     // A run's end may start a follow-up: it goes to the driver as the
     // routes' wakes do, and wants the alarm.
     server_host.set_runs(kicks.clone());
+    let sells = crate::payments::config_of(&var(env, "CLAX_BOT_PAYMENTS")).unwrap_or_else(|e| {
+        worker::console_error!("CLAX_BOT_PAYMENTS is refused, ClaxBot sells no credits: {e}");
+        clax_core::config::BotPayments::default()
+    });
     app.bot = Arc::new(clax_http::bot::Bot {
         kek: keys.kek,
         env_key: None,
@@ -936,6 +952,19 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
+        // The provider's webhook signing secret, a Worker secret like
+        // CLAX_KEK; unset, the webhook answers 503.
+        webhook_secret: Some(secret(env, "STRIPE_WEBHOOK_SECRET")).filter(|s| !s.is_empty()),
+        payments: crate::payments::provider(
+            &sells,
+            |name| secret(env, name),
+            crate::payments::test_base(
+                &var(env, "CLAX_TEST_STRIPE_BASE"),
+                var(env, "CLAX_TEST_ROUTES") == "1",
+            ),
+        ),
+        packs: clax_http::bot::packs_of(&sells),
+        min_minor_per_credit: sells.min_minor_per_credit,
     });
     (bot, web)
 }

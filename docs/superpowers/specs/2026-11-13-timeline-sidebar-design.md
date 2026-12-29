@@ -92,6 +92,8 @@ wanted. The thread list stays, one tab away, with everything it does today.
   anywhere in the UI, since the Threads view's "Open" keeps its meaning.
 - **Waits on a person**: a pending thread whose next move is a person's: it
   was never sent to an agent, or an agent answered it without a version.
+  A thread an agent opened, where an agent had the last word, waits on a
+  person only while an agent's question (`ask`) in it is open.
 - **Outer edge**: the sidebar's edge away from the page. Docked right, its
   right edge; docked left, its left edge; at the bottom, floating, and on a
   phone, its right edge.
@@ -120,6 +122,8 @@ type ThreadState =
   | { kind: "with-agent"; working: boolean }
   | { kind: "answered"; agent: string }// pending, waits on a person
   | { kind: "stalled"; why: string }   // pending, waits on a person
+  | { kind: "noted" }                  // an agent's own thread: pending
+  | { kind: "asked" }                  // the same with a question open: waits on a person
   | { kind: "addressed"; v: number }   // not pending, thread still open
   | { kind: "resolved" };
 type Line = {
@@ -145,7 +149,8 @@ addressed (one per number in `addressed_in`, at that version's
 
 A state machine walks them:
 
-- made: pending, waits on a person (unsent).
+- made: pending, waits on a person (unsent); made by an agent: pending
+  (noted).
 - sent: with the agent.
 - **A send that left no record.** The daemon writes a `sends` entry only
   for a batch (`crates/clax-store/src/batches.rs`); a single Send, an
@@ -164,9 +169,10 @@ A state machine walks them:
   the person's comment before it and the person's comment after it (or the
   end), the comment is that version's answer and changes nothing. Otherwise
   the agent answered without a version (a question, a refusal): pending,
-  waits on a person, from the first such comment in that stretch.
+  waits on a person, from the first such comment in that stretch; in a
+  thread an agent opened, pending (noted).
 
-Two things refine only the present state, never the history:
+Three things refine only the present state, never the history:
 
 - `working`: a thread that is with the agent and listed in a working
   record's `thread_ids` has `working: true`.
@@ -175,15 +181,19 @@ Two things refine only the present state, never the history:
   `agent_ended` waits on a person (`{ kind: "stalled"; why }`, counted in
   `waiting`). These are the states in which the card already asks a person
   to act (an approval, ClaxBot's offer in `ShellSidebar.svelte`).
+- an open question: a thread an agent opened that is noted, with the agent
+  or addressed is pending and waits on a person (`asked`) while an agent's
+  question in it is open.
 
 One walk defines a thread's state: its present state is the walk's final
 state (a thread in `claimed` is with the agent from the walk's start),
-refined only by the two above. A never-sent thread that a version
+refined only by the three above. A never-sent thread that a version
 addressed is addressed. A resolved thread stays resolved through any later
 fact; one with no `resolved_at` is resolved after its last fact, with no
-line. So the newest line's `pending` equals `timeline.pending.length`, and
-its `waiting` is lower than `timeline.waiting.length` only by the stalled
-threads. Agreement with `unsent()` in `view/batch-model.ts` means only
+line. So the newest line's `pending` is lower than `timeline.pending.length`
+only by the asked threads a version addressed, and its `waiting` is lower
+than `timeline.waiting.length` only by the stalled and asked threads.
+Agreement with `unsent()` in `view/batch-model.ts` means only
 this: every thread whose state is `unsent` is in `unsent(threads,
 claimed)`.
 

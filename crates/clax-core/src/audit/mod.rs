@@ -133,6 +133,7 @@ kinds! {
     AdminKey = "admin.key",
     AdminCostLine = "admin.cost_line",
     AdminSettings = "admin.settings",
+    CreditsPurchase = "credits.purchase",
     MeWeb = "me.web",
     ExternalCreate = "external.create",
     ExternalUpdate = "external.update",
@@ -290,7 +291,8 @@ pub enum KindGroup {
     Changes,
     /// `bot.*`: ClaxBot runs, and the surfaces registered for them.
     Bot,
-    /// `admin.credits` and `admin.cost_line`: credits and limits.
+    /// `admin.credits`, `admin.cost_line` and `credits.purchase`: credits
+    /// and limits.
     Credits,
     /// `admin.*`.
     Admin,
@@ -331,7 +333,10 @@ impl KindGroup {
             KindGroup::Views => prefixed("view."),
             KindGroup::Bot => prefixed("bot."),
             KindGroup::Admin => prefixed("admin."),
-            KindGroup::Credits => matches!(kind, "admin.credits" | "admin.cost_line"),
+            KindGroup::Credits => matches!(
+                kind,
+                "admin.credits" | "admin.cost_line" | "credits.purchase"
+            ),
             KindGroup::Changes => !(prefixed("view.") || prefixed("bot.") || prefixed("admin.")),
         }
     }
@@ -866,6 +871,7 @@ mod tests {
             "admin.key",
             "admin.cost_line",
             "admin.settings",
+            "credits.purchase",
             "me.web",
             "external.create",
             "external.update",
@@ -1062,7 +1068,7 @@ mod tests {
         assert_eq!(in_group(KindGroup::Admin).len(), 7);
         assert_eq!(
             in_group(KindGroup::Credits),
-            ["admin.credits", "admin.cost_line"]
+            ["admin.credits", "admin.cost_line", "credits.purchase"]
         );
         // Every kind is in exactly one of views, changes, bot and admin.
         for k in AuditKind::ALL {

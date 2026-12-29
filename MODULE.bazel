@@ -419,6 +419,84 @@ http_archive(
     url = "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-36_r07.zip",
 )
 
+# Host tools the checks run, each pinned by its upstream's published sum
+# rather than taken from the runner's image (//bazel/tools picks one per
+# platform). UNVERIFIED until a CI run fetches them: the sums were read from
+# the upstream lists below on 2026-12-18, and nothing was fetched or built.
+#
+# just 1.59.0: the release's SHA256SUMS
+# (https://github.com/casey/just/releases/download/1.59.0/SHA256SUMS), which
+# GitHub's asset digests match. Static (musl) on Linux.
+http_archive(
+    name = "just_aarch64_apple_darwin",
+    build_file_content = 'exports_files(["just"])',
+    sha256 = "6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d",
+    url = "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-aarch64-apple-darwin.tar.gz",
+)
+
+http_archive(
+    name = "just_aarch64_unknown_linux_musl",
+    build_file_content = 'exports_files(["just"])',
+    sha256 = "23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d",
+    url = "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-aarch64-unknown-linux-musl.tar.gz",
+)
+
+http_archive(
+    name = "just_x86_64_unknown_linux_musl",
+    build_file_content = 'exports_files(["just"])',
+    sha256 = "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e",
+    url = "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz",
+)
+
+# Info-ZIP's zip 3.0 and unzip 6.0 as Debian 12 (bookworm) builds them, for
+# Linux: the SHA256 lines of bookworm's main/binary-{amd64,arm64}/Packages.xz
+# (whose own sums match bookworm's InRelease). They link the image's glibc
+# (>= 2.34) and libbz2. macOS has its own in /usr/bin. The pool keeps a file
+# while bookworm has it; the snapshot keeps it for good.
+http_archive(
+    name = "debian_zip_amd64",
+    build_file_content = 'exports_files(["usr/bin/zip"])',
+    sha256 = "8877a360e455c7b9b6d448503eeaacc6b9a1325b548f3fb7eef69a87ab558b96",
+    type = "deb",
+    urls = [
+        "https://deb.debian.org/debian/pool/main/z/zip/zip_3.0-13_amd64.deb",
+        "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/z/zip/zip_3.0-13_amd64.deb",
+    ],
+)
+
+http_archive(
+    name = "debian_zip_arm64",
+    build_file_content = 'exports_files(["usr/bin/zip"])',
+    sha256 = "466ba35ece2f7b2dbdae389a36b6b5c7a92cb2de426ec2921682ddec399379f1",
+    type = "deb",
+    urls = [
+        "https://deb.debian.org/debian/pool/main/z/zip/zip_3.0-13_arm64.deb",
+        "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/z/zip/zip_3.0-13_arm64.deb",
+    ],
+)
+
+http_archive(
+    name = "debian_unzip_amd64",
+    build_file_content = 'exports_files(["usr/bin/unzip"])',
+    sha256 = "b3d9529c34382cc8d2e6cc8299a18536504edbc284b9133ffbe522704865068e",
+    type = "deb",
+    urls = [
+        "https://deb.debian.org/debian/pool/main/u/unzip/unzip_6.0-28_amd64.deb",
+        "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/u/unzip/unzip_6.0-28_amd64.deb",
+    ],
+)
+
+http_archive(
+    name = "debian_unzip_arm64",
+    build_file_content = 'exports_files(["usr/bin/unzip"])',
+    sha256 = "2ab1b850b61f4c5666903827f04e6c6297363868354d0a6c1ff2f5edb106d243",
+    type = "deb",
+    urls = [
+        "https://deb.debian.org/debian/pool/main/u/unzip/unzip_6.0-28_arm64.deb",
+        "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/u/unzip/unzip_6.0-28_arm64.deb",
+    ],
+)
+
 # The machine's Android debug key, which signs the app's APK as Gradle does
 # (bazel/android/debug_keystore.bzl).
 debug_keystore = use_extension("//bazel/android:debug_keystore.bzl", "debug_keystore")

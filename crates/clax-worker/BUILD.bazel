@@ -5,6 +5,15 @@ load("@npm_worker//crates/clax-worker:wrangler/package_json.bzl", wrangler_bin =
 load("//bazel:cargo.bzl", "cargo_package")
 load("//bazel/wasm:worker.bzl", "worker_bundle")
 
+# The lockfile check (//scripts:pnpm_lock_check) reads both.
+exports_files(
+    [
+        "package.json",
+        "pnpm-lock.yaml",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The web UI the Worker embeds (src/web.rs); on wasm32 the host's build of
 # it (bazel/wasm/host_files.bzl).
 alias(

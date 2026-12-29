@@ -44,8 +44,8 @@
 # `bazel` fails rather than fall back, `native` never looks for Bazel. The
 # `just` recipes call this; their `-native` twins set CLAX_BUILD=native.
 #
-# With Bazel a task is what CI runs (scripts/bazel-test.sh and Bazel
-# targets). Natively it is what the repository ran before Bazel
+# With Bazel a task is what CI runs (the Bazel commands of its bazel job
+# and Bazel targets). Natively it is what the repository ran before Bazel
 # (scripts/quality_gates.sh, cargo nextest, pnpm), unchanged.
 #
 # When Bazel was wanted and not found, this says so once before the task
@@ -53,7 +53,7 @@
 # line says the result came from the native tools: CI gates on Bazel, and
 # the two can differ. The exit status is the task's own.
 #
-# CI does not go through here: its workflow calls scripts/bazel-test.sh
+# CI does not go through here: its workflow calls Bazel and each check
 # directly, so a missing Bazel there is a failure and never a fallback.
 
 set -uo pipefail
@@ -61,6 +61,10 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 # shellcheck source=scripts/lib/build-system.sh
 source scripts/lib/build-system.sh
+# bazel_test_flags: the fake executables' store, as scripts/affected-tests.sh
+# gives its tests, so a test one of them passed is a cache hit for the other.
+# shellcheck source=scripts/lib/bazel-test-flags.sh
+source scripts/lib/bazel-test-flags.sh
 
 dry=0
 if [ "${1:-}" = "--dry-run" ]; then
@@ -216,24 +220,52 @@ _perf_app_launch() {
         echo "── the Clax app's launch was not measured (it gates nothing; scripts/perf-app-launch.sh says why) ──"
 }
 
+# _bazel_ci [args]: the steps of CI's bazel job (.github/workflows/ci.yml),
+# in its order, each Bazel command as it is there: the sync check; the
+# quick checks, all of them, the tests only if they passed; one `bazel test`
+# of every test that is not `manual`, with args; the checks outside Bazel.
+# Not the tests of Bazel's setup (.github/workflows/bazel-setup.yml): run
+# scripts/bazel-sync.test.sh and scripts/bazel-web.test.sh when changing it.
+_bazel_ci() {
+    local b failed=0
+    b=("${awake[@]+"${awake[@]}"}" "$BAZEL")
+    _run ./scripts/bazel-sync.sh --check || return $?
+    _run "${b[@]}" build --lockfile_mode=error --keep_going --config=lint //crates/... || failed=1
+    _run "${b[@]}" build --lockfile_mode=error --keep_going --config=lint-commands //crates/clax-commands/... || failed=1
+    _run "${b[@]}" test --lockfile_mode=error --keep_going --config=lint //web:lint //scripts:pnpm_lock_check || failed=1
+    _run ./scripts/check-no-hard-links.sh || failed=1
+    _run ./scripts/check-pipefail-pipes.sh || failed=1
+    if [ "$failed" = 1 ]; then
+        echo "error: the quick checks failed; the tests did not run" >&2
+        return 1
+    fi
+    _run "${b[@]}" test --lockfile_mode=error "${bazel_test_flags[@]}" --keep_going --build_tests_only --config=lint //... "$@" ||
+        failed=1
+    _run ./scripts/test-plugins.sh || failed=1
+    _run ./scripts/test-dev.sh || failed=1
+    return "$failed"
+}
+
 _bazel() {
     local b
     b=("${awake[@]+"${awake[@]}"}" "$BAZEL")
     case "$task" in
-        ci) _run ./scripts/bazel-test.sh --ci "$@" ;;
+        ci) _bazel_ci "$@" ;;
         check)
             if command -v cargo >/dev/null 2>&1; then
                 _run cargo fmt --all || return $?
             else
                 echo "── not auto-formatting: cargo is not installed (the format check still runs) ──"
             fi
-            _run ./scripts/bazel-test.sh --ci "$@"
+            _bazel_ci "$@"
             ;;
-        test) _run ./scripts/bazel-test.sh --rust "$@" ;;
+        test)
+            _run "${b[@]}" test --lockfile_mode=error "${bazel_test_flags[@]}" --build_tests_only //crates/... "$@"
+            ;;
         lint)
             # Cargo reads a crate's clippy.toml from beside its Cargo.toml;
             # Bazel takes one per command, so each crate that has one is
-            # linted alone with it (as scripts/bazel-test.sh does), and the
+            # linted alone with it (as CI does, .bazelrc's lint-commands), and the
             # rest with the root one.
             local toml crate own=() rest=(//crates/...)
             for toml in crates/*/clippy.toml; do

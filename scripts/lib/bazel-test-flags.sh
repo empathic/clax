@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced, not run: the flags every `bazel test` of the checks takes
-# (scripts/bazel-test.sh, scripts/affected-tests.sh). A test's environment
+# (scripts/run.sh, scripts/affected-tests.sh). A test's environment
 # is part of its cache key, so the same flags let a test one of them passed
 # be a cache hit for the other.
 #

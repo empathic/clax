@@ -11,6 +11,8 @@ exports_files([
     ".bazelversion",
     "README.md",
     ".claude-plugin/marketplace.json",
+    # //scripts:justfile
+    "justfile",
 ])
 
 # The workspace version, which the extension's manifest takes

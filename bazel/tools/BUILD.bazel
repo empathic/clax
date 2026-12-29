@@ -1,0 +1,76 @@
+# Host tools the checks run, pinned in MODULE.bazel by their upstream's
+# published sums: one per platform, so a test takes the tool as data and
+# nothing comes from the runner's image by accident. On a platform with no
+# pin a tool is incompatible, so `//...` skips it rather than failing
+# (`zip` and `unzip` on macOS, which ships its own in /usr/bin).
+
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "macos_aarch64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+_LINUX_ONLY = select({
+    ":linux_aarch64": [],
+    ":linux_x86_64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+# just 1.59.0.
+filegroup(
+    name = "just",
+    srcs = select({
+        ":linux_aarch64": ["@just_aarch64_unknown_linux_musl//:just"],
+        ":linux_x86_64": ["@just_x86_64_unknown_linux_musl//:just"],
+        ":macos_aarch64": ["@just_aarch64_apple_darwin//:just"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = select({
+        ":linux_aarch64": [],
+        ":linux_x86_64": [],
+        ":macos_aarch64": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+)
+
+# Info-ZIP's zip 3.0 and unzip 6.0, Debian's builds, on Linux.
+filegroup(
+    name = "zip",
+    srcs = select({
+        ":linux_aarch64": ["@debian_zip_arm64//:usr/bin/zip"],
+        ":linux_x86_64": ["@debian_zip_amd64//:usr/bin/zip"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = _LINUX_ONLY,
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "unzip",
+    srcs = select({
+        ":linux_aarch64": ["@debian_unzip_arm64//:usr/bin/unzip"],
+        ":linux_x86_64": ["@debian_unzip_amd64//:usr/bin/unzip"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = _LINUX_ONLY,
+    visibility = ["//visibility:public"],
+)

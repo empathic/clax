@@ -44,7 +44,8 @@
   // the timeline a version's publisher. An equal map keeps the last one (`sameNames`).
   let lastNames: Map<string, string> | undefined;
   const names = $derived((lastNames = sameNames(lastNames, new Map(agentNames(working, s.agents)).set(BOT, "ClaxBot"))));
-  const tl = $derived(timeline({ threads, versions, working, me, names }));
+  const asked = $derived(asking.threads);
+  const tl = $derived(timeline({ threads, versions, working, me, names, asked }));
   let height = $state(0);
   let box: HTMLElement | undefined;
   // Expanding puts the drawer in the strip's place, taking the strip's

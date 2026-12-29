@@ -16,7 +16,8 @@ export type HostedPerson = { public_id: string; display_name: string | null; own
 /** The Terms of Service and Privacy Policy an instance shows; `agreed` is
  * whether this browser's person agreed to `version` (null for a guest or
  * no session). */
-export type HostedLegal = { terms_url: string; privacy_url: string; version: string; agreed: boolean | null };
+/** `purchase_terms_url` is present only while the instance serves its purchase and refund terms. */
+export type HostedLegal = { terms_url: string; privacy_url: string; version: string; agreed: boolean | null; purchase_terms_url?: string };
 /** `GET /api/hosted/me`; `member` is whether the browser is signed in as a
  * member (the owner or a connected person), the only browser `/` opens the
  * gallery for; `legal` is null on an instance that shows no documents. */

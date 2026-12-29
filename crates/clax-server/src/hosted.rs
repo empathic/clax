@@ -190,21 +190,24 @@ async fn legal_agree(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// `GET /terms` and `GET /privacy`: the bundled documents
+/// `GET /terms`, `GET /privacy` and `GET /purchases`: the bundled documents
 /// ([`clax_core::config::Legal::Bundled`]); 404 on an instance that shows
-/// none or its own.
+/// none or its own, and for `/purchases` unless it is turned on
+/// ([`clax_http::hosted::Hosted::serves_purchase_terms`]).
 async fn legal_page(
     State(s): State<AppState>,
     uri: axum::http::Uri,
     req: HeaderMap,
 ) -> Result<Response, ApiError> {
-    if !hosted_of(&s).serves_legal() {
+    let h = hosted_of(&s);
+    if !h.serves_legal() {
         return Err(ApiError::not_found());
     }
-    let file = if uri.path() == "/privacy" {
-        "privacy.html"
-    } else {
-        "terms.html"
+    let file = match uri.path() {
+        "/privacy" => "privacy.html",
+        "/purchases" if h.serves_purchase_terms() => "purchases.html",
+        "/purchases" => return Err(ApiError::not_found()),
+        _ => "terms.html",
     };
     crate::shell::legal_page(&s, &req, file)
 }
@@ -267,7 +270,8 @@ pub(crate) fn reel_elsewhere(s: &AppState, file: &str) -> Option<String> {
 /// does `/` open the gallery, which the gate sends a guest and a browser
 /// with no session to the landing page from. `legal` is null when the
 /// instance shows no documents, else `{terms_url, privacy_url, version,
-/// agreed}`, `agreed` null for a guest or no session.
+/// agreed}`, `agreed` null for a guest or no session, plus
+/// `purchase_terms_url` while `/purchases` is served.
 async fn me(
     State(s): State<AppState>,
     Extension(r): Extension<HostedRequest>,
@@ -290,12 +294,16 @@ async fn me(
                 ),
                 None => None,
             };
-            json!({
+            let mut legal = json!({
                 "terms_url": l.terms_url(),
                 "privacy_url": l.privacy_url(),
                 "version": l.version(),
                 "agreed": agreed,
-            })
+            });
+            if h.serves_purchase_terms() {
+                legal["purchase_terms_url"] = json!("/purchases");
+            }
+            legal
         }
     };
     Ok(no_store(
@@ -1610,6 +1618,7 @@ pub fn router() -> Router<AppState> {
         .route("/join/{code}", get(signin_page))
         .route("/terms", get(legal_page))
         .route("/privacy", get(legal_page))
+        .route("/purchases", get(legal_page))
         .route("/start", get(landing))
         .route("/start/", get(landing))
         .route("/start/{*file}", get(landing))

@@ -37,7 +37,7 @@ warm_binary(
 )
 
 # The optimized binary (bazel/opt.bzl), run once too: the perf benchmarks
-# run it, and `scripts/bazel-test.sh --ci` builds it as the native checks
+# run it, and CI's `bazel build --config=lint //crates/...` builds it as the native checks
 # build the release binary.
 opt_binary(
     name = "clax_opt",

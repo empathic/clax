@@ -4471,6 +4471,37 @@
     "expires_at": "2027-11-10T14:09:47.132Z"
    },
    "backfilled": false
+  },
+  {
+   "seq": 133,
+   "at": "2026-10-06T14:09:48.133Z",
+   "kind": "credits.purchase",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": null,
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "person": "u_77c0zz",
+    "provider": "stripe",
+    "provider_ref": "cs_test_a1B2c3D4e5F6g7H8",
+    "credits_milli": 1000000,
+    "amount_minor": 1000,
+    "currency": "usd"
+   },
+   "backfilled": false
   }
  ]
 }

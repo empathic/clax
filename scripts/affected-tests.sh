@@ -32,13 +32,13 @@
 #     nearest BUILD file), and a file no target in //... uses selects
 #     nothing (the script says which).
 #   - The tests are tests(rdeps(//..., those targets)), less the ones tagged
-#     `manual`: the selection scripts/bazel-test.sh --ci makes of //...
+#     `manual`: the selection CI's `bazel test //...` makes
 #
 # The query runs without --keep_going: any error it reports stops the run.
 #
 # It runs `bazel query` once and `bazel test` once, with the flags
-# scripts/bazel-test.sh gives its tests, so their results are cached for
-# each other.
+# `just ci` and `just test` give their tests (scripts/run.sh), so their
+# results are cached for each other.
 
 set -uo pipefail
 
@@ -302,7 +302,7 @@ printf '%s\n' "${targets[@]}"
 # shellcheck source=scripts/lib/bazel-test-flags.sh
 source scripts/lib/bazel-test-flags.sh
 # A machine that sleeps in the middle of a run fails tests that were in
-# flight (scripts/bazel-test.sh).
+# flight (scripts/run.sh does the same).
 awake=()
 if command -v caffeinate >/dev/null 2>&1; then awake=(caffeinate -i); fi
 # Each target is named, so one only for another platform (an iOS one) is

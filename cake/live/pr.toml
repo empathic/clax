@@ -1,0 +1,26 @@
+[meta]
+base = "d7aee64e021717be54e45941bf401e87e44770a6"
+trunk = "main"
+repo = "empathic/clax"
+
+[[slice]]
+id = "clax-store-alone"
+head = "pr/clax-store-alone"
+base = "d7aee64e021717be54e45941bf401e87e44770a6"
+take = [".qual:+78", "MODULE.bazel.lock", "bazel/wasm/crates.MODULE.bazel", "crates/clax-store/Cargo.toml"]
+
+[[slice]]
+id = "scrub-two-letter-prefix"
+head = "pr/scrub-two-letter-prefix"
+base = "d7aee64e021717be54e45941bf401e87e44770a6"
+take = [".qual:+79", "crates/clax-core/src/scrub.rs", "docs/contract.md:-5109", "docs/contract.md:+5109", "docs/feedback.md", "web/sdk/src/scrub.test.ts", "web/sdk/src/scrub.ts", "web/sdk/test/scrub-cases.json"]
+
+[[slice]]
+id = "agent-thread-asks"
+head = "pr/agent-thread-asks"
+base = "d7aee64e021717be54e45941bf401e87e44770a6"
+take = [".qual:+80", "docs/contract.md:-6023", "docs/contract.md:+6023-6024", "docs/contract.md:-6029", "docs/contract.md:+6030-6037", "docs/superpowers/specs/2026-11-13-timeline-sidebar-design.md", "web/shell/src/q/surfaces.test.ts", "web/shell/src/q/wire.ts", "web/shell/src/rail.test.ts", "web/shell/src/ui/ShellRail.svelte", "web/shell/src/ui/SidebarViews.svelte", "web/shell/src/ui/asking.svelte.ts", "web/shell/src/ui/pin-chunk.ts", "web/shell/src/view/.qual", "web/shell/src/view/pins-model.test.ts", "web/shell/src/view/pins-model.ts", "web/shell/src/view/timeline-model.test.ts", "web/shell/src/view/timeline-model.ts"]
+
+[fridge]
+why = "other work, served from its own plan"
+take = ["cake/live/**", ".qual:+65-77", ".bazelrc", "BUILD.bazel", "MODULE.bazel", "bazel/**", "ci/changeling/**", "crates/**", "docs/bazel.md", "docs/contract.md", "docs/environments.md", "docs/legal/**", "docs/payments/**", "scripts/**", "tools/**", "web/**"]

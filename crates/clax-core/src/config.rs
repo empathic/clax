@@ -603,8 +603,9 @@ impl HomeConfig {
     /// mistyped value, leaves `api_key_env` or a model ID empty, sets a
     /// `base_url` or a `price_catalog_url` (other than empty or `off`) that
     /// [`base_url_ok`] refuses, or sets a count, cap or
-    /// price outside its range ([`BotConfig`]), or a `[bot.web]` value its
-    /// field's documentation refuses ([`BotWeb`]). The caller turns ClaxBot
+    /// price outside its range ([`BotConfig`]), or a `[bot.web]` or
+    /// `[bot.payments]` value its field's documentation refuses
+    /// ([`BotWeb`], [`BotPayments`]). The caller turns ClaxBot
     /// off; it never stops the daemon.
     pub fn bot(&self) -> Result<BotConfig> {
         let b: BotConfig = self.table("bot")?;
@@ -685,6 +686,9 @@ impl HomeConfig {
             }
         }
         if let Some((key, what)) = bot_web_problem(&b.web) {
+            return Err(bad(key, what));
+        }
+        if let Some((key, what)) = bot_payments_problem(&b.payments) {
             return Err(bad(key, what));
         }
         Ok(b)
@@ -811,6 +815,17 @@ impl HomeConfig {
             github,
             member_max_artifacts: t.member_max_artifacts.unwrap_or(DEFAULT_MAX_ARTIFACTS),
             public_gallery: t.public_gallery.unwrap_or(false),
+            purchase_terms: t.purchase_terms.unwrap_or(false),
+            refund_take_back: t.refund_take_back.unwrap_or(false),
+            checkout_paused: t.checkout_paused.unwrap_or(false),
+            checkout_limits: {
+                let d = CheckoutLimits::default();
+                CheckoutLimits {
+                    per_person: t.checkout_per_person_hour.unwrap_or(d.per_person),
+                    per_address: t.checkout_per_address_hour.unwrap_or(d.per_address),
+                    overall: t.checkout_per_hour.unwrap_or(d.overall),
+                }
+            },
             legal,
             site_domain,
             name: t
@@ -1124,6 +1139,178 @@ pub struct BotConfig {
     /// only when this says it takes them. Read from the file and the
     /// environment alone.
     pub model_takes_images: bool,
+    /// `[bot.payments]`: whether the instance sells credits
+    /// ([`BotPayments`]).
+    pub payments: BotPayments,
+}
+
+/// `[bot.payments]`: whether and through whom the instance sells ClaxBot's
+/// credits, and what one purchase buys. Off by default.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotPayments {
+    pub provider: PaymentsProvider,
+    /// The environment variable the daemon reads the provider's key from
+    /// (default `STRIPE_TEST_KEY`); not empty.
+    pub key_env: String,
+    /// The environment variable the daemon reads the signing secret of the
+    /// provider's webhook endpoint from (default `STRIPE_WEBHOOK_SECRET`,
+    /// the Worker's name for it); not empty. Unset or empty: the endpoint
+    /// answers 503 `payments_not_configured`, and only a confirm records
+    /// a payment.
+    pub webhook_secret_env: String,
+    /// The credits one purchase grants: 1 to 1,000,000,000 (default 1,000).
+    pub pack_credits: u64,
+    /// Its price, in the currency's minor unit: 1 to 99,999,999 (default
+    /// 1,000).
+    pub amount_minor: u64,
+    /// The ISO 4217 code, three lowercase letters (default `usd`).
+    pub currency: String,
+    /// The line the provider's page shows; not empty.
+    pub label: String,
+    /// `[[bot.payments.packs]]`: the packs offered side by side, at most
+    /// [`MAX_PACKS`], each a different number of credits. Empty (the
+    /// default): the one pack `pack_credits`, `amount_minor` and `label`
+    /// name ([`BotPayments::packs_sold`]).
+    pub packs: Vec<BotPack>,
+    /// The least `amount_minor` a pack's admin catalog may price a whole
+    /// credit at, in the currency's minor unit. 0 (the default): no floor.
+    /// Checked only when an admin catalog is saved or published; this
+    /// static config's own `packs` are never checked against it.
+    pub min_minor_per_credit: u64,
+}
+
+/// One `[[bot.payments.packs]]` entry: `credits` for `amount_minor` of
+/// `[bot.payments] currency`, shown as `label`. The ranges are
+/// `pack_credits`', `amount_minor`'s and `label`'s.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BotPack {
+    pub credits: u64,
+    pub amount_minor: u64,
+    pub label: String,
+}
+
+/// The most packs `[[bot.payments.packs]]` may list.
+pub const MAX_PACKS: usize = 6;
+
+impl BotPayments {
+    /// The packs sold, in their configured order: `packs`, or when it is
+    /// empty the one pack of `pack_credits`, `amount_minor` and `label`.
+    #[must_use]
+    pub fn packs_sold(&self) -> Vec<BotPack> {
+        if self.packs.is_empty() {
+            vec![BotPack {
+                credits: self.pack_credits,
+                amount_minor: self.amount_minor,
+                label: self.label.clone(),
+            }]
+        } else {
+            self.packs.clone()
+        }
+    }
+}
+
+impl Default for BotPayments {
+    fn default() -> Self {
+        BotPayments {
+            provider: PaymentsProvider::Off,
+            key_env: "STRIPE_TEST_KEY".into(),
+            webhook_secret_env: "STRIPE_WEBHOOK_SECRET".into(),
+            pack_credits: 1000,
+            amount_minor: 1000,
+            currency: "usd".into(),
+            label: "1,000 ClaxBot credits".into(),
+            packs: Vec::new(),
+            min_minor_per_credit: 0,
+        }
+    }
+}
+
+/// Who the instance sells credits through.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentsProvider {
+    /// Nobody: the instance sells none.
+    #[default]
+    Off,
+    /// The in-process provider, every checkout of which is paid at once:
+    /// for development and tests, as it gives credits away.
+    Fake,
+    /// Stripe, with a test-mode key.
+    StripeTest,
+}
+
+/// What in `p` its fields' documentation refuses: the key, and why.
+pub fn bot_payments_problem(p: &BotPayments) -> Option<(&'static str, String)> {
+    if p.key_env.trim().is_empty() {
+        return Some(("payments.key_env", "payments.key_env is empty".into()));
+    }
+    if p.webhook_secret_env.trim().is_empty() {
+        return Some((
+            "payments.webhook_secret_env",
+            "payments.webhook_secret_env is empty".into(),
+        ));
+    }
+    if p.label.trim().is_empty() {
+        return Some(("payments.label", "payments.label is empty".into()));
+    }
+    if p.currency.len() != 3 || !p.currency.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Some((
+            "payments.currency",
+            format!(
+                "payments.currency must be three lowercase letters, not \"{}\"",
+                p.currency
+            ),
+        ));
+    }
+    for (key, v, hi) in [
+        ("payments.pack_credits", p.pack_credits, 1_000_000_000),
+        ("payments.amount_minor", p.amount_minor, 99_999_999),
+    ] {
+        if !(1..=hi).contains(&v) {
+            return Some((key, format!("{key} must be from 1 to {hi}, not {v}")));
+        }
+    }
+    if p.packs.len() > MAX_PACKS {
+        return Some((
+            "payments.packs",
+            format!(
+                "payments.packs lists at most {MAX_PACKS} packs, not {}",
+                p.packs.len()
+            ),
+        ));
+    }
+    for (i, pack) in p.packs.iter().enumerate() {
+        let n = i + 1;
+        if pack.label.trim().is_empty() {
+            return Some((
+                "payments.packs",
+                format!("payments.packs pack {n}: label is empty"),
+            ));
+        }
+        for (what, v, hi) in [
+            ("credits", pack.credits, 1_000_000_000),
+            ("amount_minor", pack.amount_minor, 99_999_999),
+        ] {
+            if !(1..=hi).contains(&v) {
+                return Some((
+                    "payments.packs",
+                    format!("payments.packs pack {n}: {what} must be from 1 to {hi}, not {v}"),
+                ));
+            }
+        }
+        if p.packs[..i].iter().any(|q| q.credits == pack.credits) {
+            return Some((
+                "payments.packs",
+                format!(
+                    "payments.packs pack {n}: another pack already sells {} credits",
+                    pack.credits
+                ),
+            ));
+        }
+    }
+    None
 }
 
 /// tokenulator.dev's price catalog, `[bot] price_catalog_url`'s default.
@@ -1165,6 +1352,7 @@ impl Default for BotConfig {
             web: BotWeb::default(),
             price_catalog_url: PRICE_CATALOG_URL.into(),
             model_takes_images: false,
+            payments: BotPayments::default(),
         }
     }
 }
@@ -1455,6 +1643,28 @@ pub const DEFAULT_MAX_ARTIFACTS: u64 = 200;
 /// at `public_origin` (behind a proxy that terminates TLS and keeps the
 /// `Host` header): people sign in through the browser with session cookies,
 /// and nothing answers a request as "from this machine".
+/// How many checkouts a hosted instance lets start in any hour: by one
+/// person, from one client address, and in all. Reaching `overall` trips
+/// the instance's checkout kill switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckoutLimits {
+    pub per_person: u32,
+    pub per_address: u32,
+    pub overall: u32,
+}
+
+impl Default for CheckoutLimits {
+    /// The launch-week starting values: 3 per person, 10 per address, 30
+    /// in all, each per hour.
+    fn default() -> CheckoutLimits {
+        CheckoutLimits {
+            per_person: 3,
+            per_address: 10,
+            overall: 30,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostedConfig {
     /// The origin people reach the daemon at, normalized (`https://host[:port]`;
@@ -1477,6 +1687,23 @@ pub struct HostedConfig {
     /// Whether pages may be listed in the public gallery that signed-out
     /// visitors see (`public_gallery`, false when absent).
     pub public_gallery: bool,
+    /// Whether the purchase and refund terms are served at `/purchases`
+    /// (`purchase_terms`, false when absent). Off, the instance sells no
+    /// credits: a checkout is refused until the terms are on.
+    pub purchase_terms: bool,
+    /// Whether a full refund of a paid order, told by the provider's
+    /// `charge.refunded` event, takes back the order's unspent credits
+    /// (`refund_take_back`, false when absent). Off, such a refund moves
+    /// no credits and is logged for the owner to adjust by hand.
+    pub refund_take_back: bool,
+    /// Whether every new checkout is refused (`checkout_paused`, false
+    /// when absent): the owner's kill switch. Webhooks and return pages
+    /// keep working.
+    pub checkout_paused: bool,
+    /// How many checkouts may start in an hour (`checkout_per_person_hour`,
+    /// `checkout_per_address_hour`, `checkout_per_hour`;
+    /// [`CheckoutLimits::default`] when absent).
+    pub checkout_limits: CheckoutLimits,
     /// The Terms of Service and Privacy Policy the instance shows and
     /// people agree to (`legal`, or `terms_url`, `privacy_url` and
     /// `legal_version`); `None` shows none.
@@ -1722,6 +1949,12 @@ struct HostedTable {
     github_oauth_base: Option<String>,
     member_max_artifacts: Option<u64>,
     public_gallery: Option<bool>,
+    purchase_terms: Option<bool>,
+    refund_take_back: Option<bool>,
+    checkout_paused: Option<bool>,
+    checkout_per_person_hour: Option<u32>,
+    checkout_per_address_hour: Option<u32>,
+    checkout_per_hour: Option<u32>,
     legal: Option<String>,
     terms_url: Option<String>,
     privacy_url: Option<String>,
@@ -2514,6 +2747,80 @@ mod tests {
     }
 
     #[test]
+    fn bot_payments_is_off_unless_configured() {
+        let p = under("", &[]).bot().unwrap().payments;
+        assert_eq!(p, BotPayments::default());
+        assert_eq!(p.provider, PaymentsProvider::Off);
+        let p = under(
+            "[bot.payments]\nprovider = \"stripe_test\"\npack_credits = 5\namount_minor = 250\ncurrency = \"eur\"\nlabel = \"5 credits\"\n",
+            &[
+                ("CLAX_BOT__PAYMENTS__KEY_ENV", "MY_STRIPE_KEY"),
+                ("CLAX_BOT__PAYMENTS__WEBHOOK_SECRET_ENV", "MY_STRIPE_HOOK"),
+            ],
+        )
+        .bot()
+        .unwrap()
+        .payments;
+        assert_eq!(
+            p,
+            BotPayments {
+                provider: PaymentsProvider::StripeTest,
+                key_env: "MY_STRIPE_KEY".into(),
+                webhook_secret_env: "MY_STRIPE_HOOK".into(),
+                pack_credits: 5,
+                amount_minor: 250,
+                currency: "eur".into(),
+                label: "5 credits".into(),
+                packs: Vec::new(),
+                min_minor_per_credit: 0,
+            }
+        );
+        // The single-pack keys are a list of one.
+        assert_eq!(
+            p.packs_sold(),
+            vec![BotPack {
+                credits: 5,
+                amount_minor: 250,
+                label: "5 credits".into()
+            }]
+        );
+        let p = under("", &[("CLAX_BOT__PAYMENTS__PROVIDER", "fake")])
+            .bot()
+            .unwrap()
+            .payments;
+        assert_eq!(p.provider, PaymentsProvider::Fake);
+    }
+
+    #[test]
+    fn bot_payments_packs_are_offered_in_their_order() {
+        let p = under(
+            "[bot.payments]\nprovider = \"fake\"\n\
+             [[bot.payments.packs]]\ncredits = 1000\namount_minor = 1000\nlabel = \"1,000 credits\"\n\
+             [[bot.payments.packs]]\ncredits = 5000\namount_minor = 5000\nlabel = \"5,000 credits\"\n\
+             [[bot.payments.packs]]\ncredits = 10000\namount_minor = 10000\nlabel = \"10,000 credits\"\n",
+            &[],
+        )
+        .bot()
+        .unwrap()
+        .payments;
+        let sold = p.packs_sold();
+        assert_eq!(
+            sold.iter()
+                .map(|k| (k.credits, k.amount_minor))
+                .collect::<Vec<_>>(),
+            [(1000, 1000), (5000, 5000), (10000, 10000)]
+        );
+        assert_eq!(sold[1].label, "5,000 credits");
+        let many: String = (1..=MAX_PACKS + 1)
+            .map(|n| {
+                format!("[[bot.payments.packs]]\ncredits = {n}\namount_minor = 1\nlabel = \"x\"\n")
+            })
+            .collect();
+        let e = under(&many, &[]).bot().unwrap_err().to_string();
+        assert!(e.contains("at most 6 packs"), "{e}");
+    }
+
+    #[test]
     fn known_hosts_name_their_catalog_provider() {
         let g = "https://generativelanguage.googleapis.com/v1beta";
         assert_eq!(ModelApi::Gemini.catalog_provider(g), Some("google"));
@@ -2564,6 +2871,21 @@ mod tests {
             "[bot.web.fetch]\nurl_rule = \"open\"\n",
             "[bot.web.fetch]\nallowlist = [\"Example.com\"]\n",
             "[bot.web.fetch]\nallowlist = [\"a.com\", \"a.com\"]\n",
+            "[bot.payments]\nprovider = \"stripe\"\n",
+            "[bot.payments]\nkey_env = \" \"\n",
+            "[bot.payments]\nwebhook_secret_env = \"\"\n",
+            "[bot.payments]\npack_credits = 0\n",
+            "[bot.payments]\namount_minor = 0\n",
+            "[bot.payments]\ncurrency = \"USD\"\n",
+            "[bot.payments]\nlabel = \"\"\n",
+            "[bot.payments]\nkey = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 0\namount_minor = 1\nlabel = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 0\nlabel = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \" \"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \"x\"\nid = \"a\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \"x\"\n\
+             [[bot.payments.packs]]\ncredits = 1\namount_minor = 2\nlabel = \"y\"\n",
         ] {
             let c = with(&format!("{t}[serve]\nport = 7481\n"));
             let e = c.bot().unwrap_err();
@@ -2622,6 +2944,62 @@ mod tests {
             let e = legal(bad).unwrap_err().to_string();
             assert!(e.contains("hosted"), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn hosted_purchase_terms_are_off_unless_turned_on() {
+        let terms = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap().purchase_terms)
+        };
+        assert!(!terms("").unwrap());
+        assert!(!terms("purchase_terms = false\n").unwrap());
+        assert!(terms("purchase_terms = true\n").unwrap());
+        assert!(terms("purchase_terms = \"yes\"\n").is_err());
+    }
+
+    #[test]
+    fn hosted_checkout_is_limited_by_default_and_paused_only_when_set() {
+        let hosted = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap())
+        };
+        let h = hosted("").unwrap();
+        assert!(!h.checkout_paused);
+        assert_eq!(h.checkout_limits, CheckoutLimits::default());
+        assert!(hosted("checkout_paused = true\n").unwrap().checkout_paused);
+        assert_eq!(
+            hosted("checkout_per_person_hour = 1\ncheckout_per_address_hour = 2\ncheckout_per_hour = 5\n")
+                .unwrap()
+                .checkout_limits,
+            CheckoutLimits {
+                per_person: 1,
+                per_address: 2,
+                overall: 5
+            }
+        );
+        assert!(hosted("checkout_per_hour = -1\n").is_err());
+    }
+
+    #[test]
+    fn hosted_refund_take_back_is_off_unless_turned_on() {
+        let take_back = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap().refund_take_back)
+        };
+        assert!(!take_back("").unwrap());
+        assert!(!take_back("refund_take_back = false\n").unwrap());
+        assert!(take_back("refund_take_back = true\n").unwrap());
+        assert!(take_back("refund_take_back = \"yes\"\n").is_err());
     }
 
     #[test]

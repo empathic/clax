@@ -1,0 +1,191 @@
+# Shared Bazel remote cache and remote execution in Planar (Buildbarn; the
+# box "bb-cache" serves both on one port).
+#
+#   --config=cache    build here, share the outputs
+#   --config=remote   run actions on the Linux workers
+#   --config=local    run actions here, through this machine's own queue and
+#                     cache (barnburner's `just local-install`): nothing to
+#                     do with the Planar boxes
+#
+# Two ways to the cache. With a token (barnburner's `just token`): Bazel
+# talks to the cache box's URL itself, and the lines `just token` wrote in
+# ~/.config/barnburner/bazelrc replace the address and the instance name
+# below; dev/bazel-wrapper as tools/bazel hands that file to Bazel. Without
+# one: through an SSH tunnel to localhost:8981, which the same wrapper opens
+# before every build that uses these configs (or run dev/bb-cache-tunnel
+# yourself). Inside a Planar box that has been attached (`just client-attach
+# <box>`) the lines work as they are: the cache answers on localhost:8981
+# there too.
+#
+# To look at an action (its command, inputs, outputs, logs): when one fails
+# on a worker, Bazel prints "Action details: https://bb-browser.../browser/…";
+# for any other, add --execution_log_json_file=/tmp/exec.json to a build,
+# take the action's digest from that file and give it to `just browser-url`.
+#
+# Copy the whole file, and keep the config names: the two halves are written
+# to stay safe in any combination and order (see the end). A further mode
+# is a further `build:<name>` block here that sets every flag the others
+# set (the last config named wins, flag by flag), and its name in MODES in
+# barnburner's scripts/setup.sh.
+
+# --config=cache: build here, share the outputs.
+build:cache --remote_cache=grpc://localhost:8981
+# "main" holds what developers' machines built. Nothing is executed for it.
+build:cache --remote_instance_name=main
+# Keep building if the tunnel is down or the cache is slow. Every action
+# runs here in this config, whatever the cache does. Bazel 8.6 and newer
+# (9 included) need the second line for the first to apply to a cache.
+# Older ones refuse it ("Unrecognized option"), for every command: delete
+# it and its twin under "remote" below there (`just setup` does). Bazel 7
+# then carries on all the same; 8.0 to 8.5 fail the build when the cache
+# can't be reached, and nothing here changes that.
+build:cache --remote_local_fallback
+build:cache --incompatible_remote_local_fallback_for_remote_cache
+# How long one call may take, and an upload is one call: the cache can't
+# take up a broken upload where it stopped (QueryWriteStatus: Unimplemented),
+# so each try sends the whole file again, and a file that doesn't fit in
+# the time never arrives, though it is tried six times. At 30 seconds a
+# 233 MiB Rust library didn't, on a line that sends 10 MiB/s to three such
+# uploads at once: the next build found everything but it in the cache,
+# and fetched 1.6 GiB of the others to build it again. Two minutes is that
+# file at 2 MiB/s as it is, and at 0.4 MiB/s compressed (below). The price
+# is what a cache that accepts a connection and then says nothing costs a
+# build: two minutes, once. Through the tunnel that doesn't happen (the
+# wrapper has had an answer before Bazel starts, and a tunnel that dies
+# later refuses connections within 90 seconds); in a box on the clients'
+# network whose cache box is asleep, it does.
+build:cache --remote_timeout=120
+# Files travel compressed (zstd), both ways: what a Rust build makes
+# shrinks four to six times, and the line to the cache is the slow part
+# (5 MiB/s down through the tunnel, however many files at once). Bazel
+# compresses and checks the hash itself, so the cache holds the same bytes
+# under the same names as without. Bazel 7, 8 and 9 know the flag.
+build:cache --remote_cache_compression
+# At most 8 connections to the cache, not Bazel's 100. Each carries up to
+# about 100 calls at once, and Planar's gateway counted every call from one
+# address against one allowance: a cold build at 100 connections asked for
+# about 10,000 and some were refused ("too many requests at once from your
+# address"), failing remote builds outright. 8 is about 800, and Bazel's
+# throughput hardly changes: the line, not the connections, is the limit.
+build:cache --remote_max_connections=8
+# Nothing is executed anywhere else, whichever config came before, and a
+# call that fails is tried again as often as Bazel does by itself.
+build:cache --remote_executor=
+build:cache --remote_retries=5
+# What is built here is uploaded, whichever config came before, and built
+# for this machine's own platform: with the workers' platform left over
+# from --config=remote, an action would be filed under the workers' key.
+build:cache --remote_upload_local_results
+build:cache --extra_execution_platforms=
+
+# --config=remote: run actions on the Linux x86_64 workers instead of here.
+# Copy dev/platforms/BUILD.bazel to tools/barnburner/platforms/BUILD.bazel (just setup put it there)
+# (nothing is needed in MODULE.bazel).
+#
+# Bazel gives each action the first of these platforms it can run on: the
+# workers' where a Linux toolchain exists (and for plain genrules), and
+# otherwise this machine's, which is marked so that Bazel runs those actions
+# here and never sends them to the workers.
+build:remote --remote_executor=grpc://localhost:8981
+# "remote" holds what the workers built, and only they can write results
+# there: the server refuses anyone else's.
+build:remote --remote_instance_name=remote
+build:remote --extra_execution_platforms=//tools/barnburner/platforms:linux_x86_64,//tools/barnburner/platforms:local
+# The C and C++ compiler for what is built on the workers: the gcc in their
+# image (just setup put it in tools/barnburner/toolchains; nothing
+# is needed in MODULE.bazel). Without it a build with any C or C++ in it,
+# be it one tool a genrule runs or the C inside a Rust crate, fails before
+# it starts: "Unable to find a CC toolchain using toolchain resolution".
+# It comes before the toolchains MODULE.bazel registers: delete the line in
+# a repository that has its own for building on the workers and for Linux
+# x86_64. (The flag adds up over configs, so it stays whatever config
+# follows. Only an action that runs on the workers' platform ever picks
+# this toolchain: it asks for a constraint value that platform alone has
+# (barnburner_workers, defined beside the platform), so a Linux x86_64
+# machine that runs Bazel isn't given the workers' gcc for what it builds
+# itself after --config=remote --config=cache.)
+# (No --extra_toolchains here: set up with --no-toolchains. Barnburner's `just setup <repository> --toolchains` puts the workers' C/C++ toolchain back.)
+# No falling back: with it, an action meant for the workers would run on
+# this machine whenever they can't be reached. The build fails and says so
+# instead. Use --config=cache when the workers are away.
+build:remote --noremote_local_fallback
+build:remote --noincompatible_remote_local_fallback_for_remote_cache
+# What does run here in this config (the actions that need this machine)
+# isn't uploaded: the server would refuse it.
+build:remote --noremote_upload_local_results
+# Long enough for an action to queue and run, not only for a cache call.
+build:remote --remote_timeout=600
+build:remote --remote_retries=5
+# Inputs go up and outputs come down compressed, as for the cache.
+build:remote --remote_cache_compression
+# The same cap as the cache's, for the same reason.
+build:remote --remote_max_connections=8
+
+# --config=remote-linux: as above, and build *for* Linux x86_64 too, so the
+# outputs are Linux binaries rather than this machine's. Needs toolchains
+# that run on and target Linux x86_64: the one above for C and C++; for
+# anything else, the repository's own (the README says what that takes).
+build:remote-linux --config=remote
+build:remote-linux --platforms=//tools/barnburner/platforms:linux_x86_64
+# (That last flag stays whatever config follows: --config=remote-linux
+# --config=local builds for Linux on this machine, given the toolchains.)
+
+# --config=local: run actions on this machine, but through the local stack
+# (barnburner's `just local-up`: Buildbarn as plain processes of yours)
+# rather than straight from Bazel. Every Bazel on the machine, in whatever
+# worktree, then stands in one queue that runs so many actions at once and
+# no more, and shares one cache; an action two of them want runs once.
+# Nothing leaves the machine and nothing comes from the Planar boxes: for
+# Bazel this is remote execution whose remote end is here.
+#
+# The address: `just setup` writes the one the user's settings give, which
+# unless they name a port is a socket in the user's own directory
+# (unix:<state directory>/run/grpc.sock) that nothing else on the machine
+# can reach. The line below is for a copy made by hand, of a stack that was
+# given the port (BB_LOCAL_PORT=18981). dev/bazel-wrapper as tools/bazel
+# starts the stack when a build names it and it isn't running, and when it
+# can't be had hands Bazel tools/barnburner/local-off.bazelrc, which takes
+# this address out again: the build then runs as if this config weren't
+# there, a few actions at a time.
+build:local --remote_executor=grpc://127.0.0.1:18981
+# No other cache than the stack's own (the executor is one), no instance
+# name, and none of the workers' platforms: actions run on this machine's
+# platform with this machine's toolchains, as they do without any of this.
+# The local worker takes the actions that name no platform properties,
+# which is those; a platform of your own with exec_properties is sent as
+# it is, and finds no worker.
+#
+# Nothing here says how actions are run (--spawn_strategy), and no flag
+# here is one a later config can't take back: with an executor Bazel sends
+# whatever can go, and runs an action that may not be run remotely (tags =
+# ["no-remote"], ["local"]) itself, as before. A repository that names a
+# --spawn_strategy of its own keeps its actions from the stack.
+build:local --remote_cache=
+build:local --remote_instance_name=
+build:local --extra_execution_platforms=
+# Nothing to gain from compressing on the way to a socket on this machine.
+build:local --noremote_cache_compression
+# If the stack goes away in the middle of a build, Bazel tries again for
+# about half a minute (ten times, up to five seconds apart: Bazel's own
+# five times are over in three seconds), which a `just local-restart`
+# fits in: the build waits and carries on. If it stays away, the actions it
+# hadn't finished run straight from Bazel: the build doesn't fail for it,
+# and for that long nothing bounds it.
+build:local --remote_retries=10
+build:local --remote_retry_max_delay=5s
+build:local --remote_local_fallback
+build:local --incompatible_remote_local_fallback_for_remote_cache
+# The stack's cache holds what the stack built and nothing else: what Bazel
+# runs itself (no-remote actions, or the rest of a build the stack left)
+# was made in another environment, however alike, and isn't put under the
+# same key.
+build:local --noremote_upload_local_results
+# Long enough for an action to wait its turn behind every other build's and
+# run, not only for a cache call.
+build:local --remote_timeout=3600
+
+# Combining them (--config=cache --config=remote, or one of them made the
+# default and another named) gives whichever comes last, more or less:
+# --config=local last is the local stack and nothing of the others. No
+# combination can put a result built on this machine where the workers'
+# results are read from, because the server decides that, not these flags.
