@@ -152,12 +152,15 @@ pub fn path_without(path: &str, out: &Path, hide: &[&str]) -> std::ffi::OsString
     std::env::join_paths(dirs).expect("PATH entries hold no ':'")
 }
 
-/// The store for shared copies: `CLAX_FAKE_EXE_DIR` when set and not empty
-/// (Bazel's tests set it, so the store outlives one test's temporary
-/// directory), else `<tmp>/clax-fake-exe`.
+/// The store for shared copies: `CLAX_FAKE_EXE_DIR` when it names a
+/// directory that exists (scripts/lib/bazel-test-flags.sh makes one on the
+/// host, so the store outlives one test's temporary directory), else
+/// `<tmp>/clax-fake-exe`. A test that runs on another machine (a remote
+/// worker) does not find the host's directory, and the worker's `/tmp` can
+/// be mounted `noexec`, so it keeps its store in its own `TMPDIR`.
 pub fn store_dir_from(var: Option<std::ffi::OsString>, tmp: &Path) -> PathBuf {
     match var {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
+        Some(v) if !v.is_empty() && Path::new(&v).is_dir() => PathBuf::from(v),
         _ => tmp.join("clax-fake-exe"),
     }
 }
@@ -271,10 +274,15 @@ mod tests {
     }
 
     #[test]
-    fn the_store_is_clax_fake_exe_dir_when_set() {
+    fn the_store_is_clax_fake_exe_dir_when_it_exists() {
+        let d = tempfile::tempdir().unwrap();
         assert_eq!(
-            store_dir_from(Some("/s/fakes".into()), Path::new("/tmp")),
-            PathBuf::from("/s/fakes")
+            store_dir_from(Some(d.path().into()), Path::new("/tmp")),
+            d.path()
+        );
+        assert_eq!(
+            store_dir_from(Some(d.path().join("absent").into()), Path::new("/tmp")),
+            PathBuf::from("/tmp/clax-fake-exe")
         );
         assert_eq!(
             store_dir_from(None, Path::new("/tmp")),

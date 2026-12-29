@@ -250,7 +250,10 @@ an action out of the disk cache), and every test that runs `clax` depends
 on that action's stamp. Once the file is assessed the action costs one
 `clax --version`, and its unchanged stamp reruns nothing. Tests then run the same
 file through runfiles links. The fake executables keep one store across
-tests and runs (`CLAX_FAKE_EXE_DIR`, set by `scripts/bazel-test.sh`). Tests
+tests and runs (`CLAX_FAKE_EXE_DIR`, a directory that
+`scripts/lib/bazel-test-flags.sh` makes on the host). A test on a remote
+worker does not find that directory and keeps its store in its own
+`TMPDIR`: a worker's `/tmp` can be mounted `noexec`. Tests
 find `clax` through `clax_fake_exe::clax_bin`, which makes `CLAX_TEST_BIN`
 absolute.
 
